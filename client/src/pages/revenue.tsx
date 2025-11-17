@@ -44,35 +44,117 @@ export default function RevenuePage() {
     queryKey: ["/api/slots"],
   });
 
+  const { data: workOrders = [], isLoading: workOrdersLoading } = useQuery<Array<{ workOrder: any; items: any[] }>>({
+    queryKey: ["/api/work-orders"],
+  });
+
+  const { data: releaseOrders = [], isLoading: releaseOrdersLoading } = useQuery<Array<{ releaseOrder: any; items: any[]; workOrder?: any; client?: any }>>({
+    queryKey: ["/api/release-orders"],
+  });
+
+  const { data: invoices = [], isLoading: invoicesLoading } = useQuery<any[]>({
+    queryKey: ["/api/invoices"],
+  });
+
+  // Create a map of slots by customSlotId for quick lookup
+  const slotMap = useMemo(() => {
+    const map = new Map<string, Slot>();
+    slots.forEach((slot) => {
+      if (slot.slotId) {
+        map.set(slot.slotId, slot);
+      }
+    });
+    return map;
+  }, [slots]);
+
+  // Create a map of work orders by customWorkOrderId for quick lookup
+  const workOrderMap = useMemo(() => {
+    const map = new Map();
+    workOrders.forEach((wo) => {
+      if (wo.workOrder?.customWorkOrderId) {
+        map.set(wo.workOrder.customWorkOrderId, wo.workOrder);
+      }
+    });
+    return map;
+  }, [workOrders]);
+
+  // Enrich bookings with slot and work order data
   const enrichedBookings = useMemo(() => {
-    const slotMap = new Map(slots.map((slot) => [slot.id, slot]));
-    return bookings.map((booking) => ({
-      ...booking,
-      slot: slotMap.get(booking.slotId),
-    }));
-  }, [bookings, slots]);
+    return bookings.map((booking) => {
+      const slot = booking.customSlotId ? slotMap.get(booking.customSlotId) : undefined;
+      const workOrder = booking.customWorkOrderId 
+        ? workOrderMap.get(booking.customWorkOrderId)
+        : undefined;
+      
+      return {
+        ...booking,
+        slot,
+        workOrder,
+      };
+    });
+  }, [bookings, slotMap, workOrderMap]);
 
+  // Calculate real revenue metrics from work orders, release orders, and invoices
   const metrics = useMemo(() => {
-    const totalRevenue = enrichedBookings
-      .filter((booking) => COMPLETED_STATUSES.has(booking.status))
-      .reduce((sum, booking) => sum + Number(booking.totalAmount ?? 0), 0);
+    // Total revenue from all work orders (quoted, client_accepted, paid, active)
+    const totalWorkOrderRevenue = workOrders
+      .filter(({ workOrder }) => {
+        const status = workOrder.status;
+        return status === "quoted" || status === "client_accepted" || status === "paid" || status === "active";
+      })
+      .reduce((sum, { workOrder }) => sum + Number(workOrder.totalAmount ?? 0), 0);
 
-    const pendingRevenue = enrichedBookings
-      .filter((booking) => PAYABLE_STATUSES.has(booking.status))
-      .reduce((sum, booking) => sum + Number(booking.totalAmount ?? 0), 0);
+    // Paid revenue from invoices (completed invoices)
+    const paidRevenue = invoices
+      .filter((inv) => inv.status === "completed")
+      .reduce((sum, inv) => sum + Number(inv.amount ?? 0), 0);
 
-    const activeCampaigns = enrichedBookings.filter((booking) => ACTIVE_STATUSES.has(booking.status)).length;
-    const averageDeal = enrichedBookings.length > 0 ? totalRevenue / enrichedBookings.length : 0;
+    // Also check release orders with completed payment status
+    const roPaidRevenue = releaseOrders
+      .filter((ro) => ro.releaseOrder?.paymentStatus === "completed")
+      .reduce((sum, ro) => {
+        const wo = ro.workOrder || workOrders.find((w) => 
+          w.workOrder?.customWorkOrderId === ro.releaseOrder?.customWorkOrderId
+        )?.workOrder;
+        return sum + Number(wo?.totalAmount ?? 0);
+      }, 0);
+
+    // Use the higher of the two (invoices or RO payments) as actual paid
+    const actualPaidRevenue = Math.max(paidRevenue, roPaidRevenue);
+
+    // Total invoice amounts (all invoices)
+    const totalInvoiceAmount = invoices.reduce((sum, inv) => sum + Number(inv.amount ?? 0), 0);
+
+    // Pending revenue = total work order revenue - paid revenue
+    const pendingRevenue = totalWorkOrderRevenue - actualPaidRevenue;
+
+    // Active campaigns = release orders that are accepted, ready_for_it, ready_for_material, or deployed
+    const activeCampaigns = releaseOrders.filter((ro) => {
+      const status = ro.releaseOrder?.status;
+      return status === "accepted" || 
+             status === "ready_for_it" || 
+             status === "ready_for_material" || 
+             status === "deployed";
+    }).length;
+
+    // Average deal value = total revenue / number of work orders
+    const totalWorkOrders = workOrders.filter(({ workOrder }) => {
+      const status = workOrder.status;
+      return status === "quoted" || status === "client_accepted" || status === "paid" || status === "active";
+    }).length;
+    const averageDeal = totalWorkOrders > 0 ? totalWorkOrderRevenue / totalWorkOrders : 0;
 
     return {
-      totalRevenue,
-      pendingRevenue,
+      totalRevenue: totalWorkOrderRevenue,
+      paidRevenue: actualPaidRevenue,
+      pendingRevenue: pendingRevenue > 0 ? pendingRevenue : 0,
       activeCampaigns,
       averageDeal,
+      totalWorkOrders,
     };
-  }, [enrichedBookings]);
+  }, [workOrders, releaseOrders, invoices]);
 
-  const isLoading = bookingsLoading || slotsLoading;
+  const isLoading = bookingsLoading || slotsLoading || workOrdersLoading || releaseOrdersLoading || invoicesLoading;
 
   return (
     <div className="space-y-6">
@@ -87,13 +169,29 @@ export default function RevenuePage() {
         <Card>
           <CardHeader className="pb-2">
             <CardTitle className="text-sm font-medium">Total Revenue</CardTitle>
-            <CardDescription>Completed & active bookings</CardDescription>
+            <CardDescription>From all work orders</CardDescription>
           </CardHeader>
           <CardContent>
             {isLoading ? (
               <Skeleton className="h-6 w-32" />
             ) : (
               <div className="text-2xl font-semibold">{formatCurrency(metrics.totalRevenue)}</div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm font-medium">Paid Revenue</CardTitle>
+            <CardDescription>Received payments</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {isLoading ? (
+              <Skeleton className="h-6 w-24" />
+            ) : (
+              <div className="text-2xl font-semibold text-green-600">
+                {formatCurrency(metrics.paidRevenue)}
+              </div>
             )}
           </CardContent>
         </Card>
@@ -127,22 +225,6 @@ export default function RevenuePage() {
             )}
           </CardContent>
         </Card>
-
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium">Average Booking Value</CardTitle>
-            <CardDescription>Across all bookings</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {isLoading ? (
-              <Skeleton className="h-6 w-24" />
-            ) : (
-              <div className="text-2xl font-semibold text-sky-600">
-                {formatCurrency(metrics.averageDeal)}
-              </div>
-            )}
-          </CardContent>
-        </Card>
       </div>
 
       <Card>
@@ -166,8 +248,10 @@ export default function RevenuePage() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Booking</TableHead>
+                    <TableHead>Booking ID</TableHead>
+                    <TableHead>Work Order</TableHead>
                     <TableHead>Media</TableHead>
+                    <TableHead>Slot Details</TableHead>
                     <TableHead>Schedule</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead className="text-right">Amount</TableHead>
@@ -179,7 +263,8 @@ export default function RevenuePage() {
                     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
                     .map((booking) => {
                       const slot = booking.slot;
-                      const media = slot?.mediaType ?? "—";
+                      const workOrder = booking.workOrder;
+                      const media = slot?.mediaType ?? (booking.customSlotId ? "Unknown" : "—");
                       const page =
                         slot?.mediaType === "website"
                           ? humanize(slot?.pageType)
@@ -194,12 +279,23 @@ export default function RevenuePage() {
                         <TableRow key={booking.id}>
                           <TableCell>
                             <div className="font-medium">#{booking.id}</div>
-                            {slot ? (
+                            {booking.customSlotId && (
+                              <div className="text-xs text-muted-foreground font-mono">
+                                {booking.customSlotId}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell>
+                            {workOrder ? (
+                              <div className="font-medium text-sm">
+                                {workOrder.customWorkOrderId || `WO #${workOrder.id}`}
+                              </div>
+                            ) : booking.customWorkOrderId ? (
                               <div className="text-xs text-muted-foreground">
-                                {humanize(slot.position)} • {slot.dimensions}
+                                {booking.customWorkOrderId}
                               </div>
                             ) : (
-                              <div className="text-xs text-muted-foreground">Slot removed</div>
+                              <div className="text-xs text-muted-foreground">—</div>
                             )}
                           </TableCell>
                           <TableCell>
@@ -207,6 +303,18 @@ export default function RevenuePage() {
                               <span className="font-medium capitalize">{media}</span>
                               {page && <span className="text-xs text-muted-foreground">{page}</span>}
                             </div>
+                          </TableCell>
+                          <TableCell>
+                            {slot ? (
+                              <div className="text-xs">
+                                <div className="font-medium">{humanize(slot.position)}</div>
+                                <div className="text-muted-foreground">{slot.dimensions}</div>
+                              </div>
+                            ) : booking.customSlotId ? (
+                              <div className="text-xs text-muted-foreground">Slot details unavailable</div>
+                            ) : (
+                              <div className="text-xs text-muted-foreground">—</div>
+                            )}
                           </TableCell>
                           <TableCell>
                             <div className="text-sm">{schedule}</div>

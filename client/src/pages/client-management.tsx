@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/use-toast";
 import { useLocation } from "wouter";
-import { Textarea } from "@/components/ui/textarea";
+import { Trash2 } from "lucide-react";
+import { queryClient } from "@/lib/queryClient";
 
 type Client = {
   id: number;
@@ -24,6 +26,7 @@ export default function ClientManagementPage() {
   const [q, setQ] = useState("");
   const [editing, setEditing] = useState<Client | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  const [deleteClient, setDeleteClient] = useState<Client | null>(null);
   const [newClient, setNewClient] = useState<Partial<Client>>({
     name: "",
     email: "",
@@ -97,6 +100,69 @@ export default function ClientManagementPage() {
     }
   };
 
+  const deleteMutation = useMutation({
+    mutationFn: async (clientId: number) => {
+      const res = await fetch(`/api/clients/${clientId}`, {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      });
+      
+      const contentType = res.headers.get("content-type");
+      const isJson = contentType && contentType.includes("application/json");
+      
+      // Read response as text first (can only read response body once)
+      const text = await res.text();
+      
+      if (!res.ok) {
+        let errorMessage = "Failed to delete client";
+        try {
+          if (isJson) {
+            const errorData = JSON.parse(text);
+            errorMessage = errorData.error || errorMessage;
+          } else {
+            // If it's HTML or other non-JSON, extract meaningful error
+            if (text.includes("<!DOCTYPE") || text.includes("<html")) {
+              errorMessage = `Server error (${res.status}). The DELETE endpoint may not be registered. Please restart the server.`;
+            } else {
+              errorMessage = text || errorMessage;
+            }
+          }
+        } catch (parseError) {
+          errorMessage = `Failed to delete client (${res.status} ${res.statusText})`;
+        }
+        throw new Error(errorMessage);
+      }
+      
+      // Success case - parse JSON if it's JSON
+      if (isJson) {
+        return JSON.parse(text);
+      } else {
+        return { success: true, message: text };
+      }
+    },
+    onSuccess: () => {
+      // Invalidate all client queries (with and without search query)
+      queryClient.invalidateQueries({ queryKey: ["/api/clients"] });
+      refetch();
+      setDeleteClient(null);
+      toast({ title: "Client deleted", description: "The client has been deleted successfully." });
+    },
+    onError: (error: any) => {
+      toast({ 
+        title: "Failed", 
+        description: error?.message || "Could not delete client. The client may have associated records.", 
+        variant: "destructive" 
+      });
+    },
+  });
+
+  const handleDelete = () => {
+    if (!deleteClient) return;
+    deleteMutation.mutate(deleteClient.id);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -130,6 +196,9 @@ export default function ClientManagementPage() {
               <div className="flex items-center gap-2 shrink-0">
                 <Button size="sm" variant="secondary" onClick={() => setEditing(c)}>Edit</Button>
                 <Button size="sm" onClick={() => navigate(`/manager/work-orders/new?clientId=${c.id}`)}>Add Work Order</Button>
+                <Button size="sm" variant="destructive" onClick={() => setDeleteClient(c)}>
+                  <Trash2 className="h-4 w-4" />
+                </Button>
               </div>
             </CardContent>
           </Card>
@@ -213,6 +282,27 @@ export default function ClientManagementPage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog open={!!deleteClient} onOpenChange={(open) => !open && setDeleteClient(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Client</AlertDialogTitle>
+            <AlertDialogDescription>
+              Are you sure you want to delete <strong>{deleteClient?.businessSchoolName || deleteClient?.name}</strong>? This action cannot be undone and will permanently delete the client from the database.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteMutation.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction 
+              onClick={handleDelete} 
+              disabled={deleteMutation.isPending}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deleteMutation.isPending ? "Deleting..." : "Delete"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

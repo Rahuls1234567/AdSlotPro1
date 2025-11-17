@@ -68,30 +68,37 @@ export default function AccountsInvoicesPage() {
 
   // Filter invoices
   const filteredInvoices = useMemo(() => {
-    return invoicesWithDetails.filter((invoice) => {
-      // Search filter
-      if (searchTerm) {
-        const search = searchTerm.toLowerCase();
-        const matchesSearch =
-          invoice.id.toString().includes(search) ||
-          invoice.clientName.toLowerCase().includes(search) ||
-          (invoice.workOrderId && invoice.workOrderId.toString().includes(search)) ||
-          (invoice.customWorkOrderId && invoice.customWorkOrderId.toLowerCase().includes(search.toLowerCase())) ||
-          invoice.amount.includes(search);
-        if (!matchesSearch) return false;
-      }
+    return invoicesWithDetails
+      .filter((invoice) => {
+        // Search filter
+        if (searchTerm) {
+          const search = searchTerm.toLowerCase();
+          const matchesSearch =
+            invoice.id.toString().includes(search) ||
+            invoice.clientName.toLowerCase().includes(search) ||
+            (invoice.workOrderId && invoice.workOrderId.toString().includes(search)) ||
+            (invoice.customWorkOrderId && invoice.customWorkOrderId.toLowerCase().includes(search.toLowerCase())) ||
+            invoice.amount.includes(search);
+          if (!matchesSearch) return false;
+        }
 
-      // Status filter
-      if (statusFilter !== "all" && invoice.status !== statusFilter) return false;
+        // Status filter
+        if (statusFilter !== "all" && invoice.status !== statusFilter) return false;
 
-      // Type filter
-      if (typeFilter !== "all" && invoice.invoiceType !== typeFilter) return false;
+        // Type filter
+        if (typeFilter !== "all" && invoice.invoiceType !== typeFilter) return false;
 
-      return true;
-    });
+        return true;
+      })
+      .sort((a, b) => {
+        // Sort by generatedAt (latest first)
+        const dateA = new Date(a.generatedAt).getTime();
+        const dateB = new Date(b.generatedAt).getTime();
+        return dateB - dateA;
+      });
   }, [invoicesWithDetails, searchTerm, statusFilter, typeFilter]);
 
-  // Separate by status
+  // Separate by status (already sorted by generatedAt from filteredInvoices)
   const pendingInvoices = filteredInvoices.filter((inv) => inv.status === "pending");
   const completedInvoices = filteredInvoices.filter((inv) => inv.status === "completed");
   const failedInvoices = filteredInvoices.filter((inv) => inv.status === "failed");

@@ -1,6 +1,6 @@
 import { db } from "../db";
-import { bookings, banners } from "@shared/schema";
-import { eq, and, lte, gte } from "drizzle-orm";
+import { bookings, banners, workOrderItems, workOrders, deployments, slots } from "@shared/schema";
+import { eq, and, lte, gte, lt } from "drizzle-orm";
 import { notificationService } from "./notification";
 
 class CronService {
@@ -110,46 +110,131 @@ class CronService {
   }
 
   // Check and handle expired campaigns
+  // This now handles work order items, bookings, banners, deployments, and slot availability
   private async checkExpiredCampaigns() {
     try {
-      const today = new Date().toISOString().split('T')[0];
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const todayStr = today.toISOString().split('T')[0];
 
-      const expiredBookings = await db
-        .select({
-          id: bookings.id,
-          status: bookings.status,
-          endDate: bookings.endDate,
-        })
-        .from(bookings)
-        .where(
-          and(
-            eq(bookings.status, "active"),
-            lte(bookings.endDate, today)
-          )
-        );
+      // Find all work order items that have expired (endDate < today)
+      const expiredWorkOrderItems = await db
+        .select()
+        .from(workOrderItems)
+        .where(lt(workOrderItems.endDate, todayStr));
 
-      console.log(`Found ${expiredBookings.length} expired campaigns`);
+      console.log(`Found ${expiredWorkOrderItems.length} expired work order items`);
 
-      for (const booking of expiredBookings) {
-        // Update booking status to expired
-        await db
-          .update(bookings)
-          .set({ status: "expired" })
-          .where(eq(bookings.id, booking.id));
+      const expiredCount = {
+        bookings: 0,
+        banners: 0,
+        deployments: 0,
+        slots: 0,
+      };
 
-        // Mark banner as expired
-        await db
-          .update(banners)
-          .set({ status: "expired", isCurrent: false })
-          .where(
-            and(
-              eq(banners.bookingId, booking.id),
-              eq(banners.isCurrent, true)
-            )
-          );
+      // Process each expired work order item
+      for (const item of expiredWorkOrderItems) {
+        // Get the work order
+        const wo = await db
+          .select()
+          .from(workOrders)
+          .where(eq(workOrders.customWorkOrderId, item.customWorkOrderId))
+          .limit(1);
 
-        console.log(`Expired booking #${booking.id}`);
+        if (wo.length === 0) continue;
+
+        // Find bookings related to this work order (by customWorkOrderId)
+        const relatedBookings = await db
+          .select()
+          .from(bookings)
+          .where(eq(bookings.customWorkOrderId, item.customWorkOrderId));
+
+        // Update bookings to expired status
+        for (const booking of relatedBookings) {
+          if (booking.status !== "expired" && booking.status !== "rejected") {
+            await db
+              .update(bookings)
+              .set({ 
+                status: "expired",
+                updatedAt: new Date()
+              })
+              .where(eq(bookings.id, booking.id));
+            expiredCount.bookings++;
+          }
+        }
+
+        // Find banners related to these bookings
+        for (const booking of relatedBookings) {
+          const relatedBanners = await db
+            .select()
+            .from(banners)
+            .where(eq(banners.bookingId, booking.id));
+
+          // Update banners to expired status
+          for (const banner of relatedBanners) {
+            if (banner.status !== "expired") {
+              await db
+                .update(banners)
+                .set({ status: "expired" })
+                .where(eq(banners.id, banner.id));
+              expiredCount.banners++;
+            }
+          }
+        }
+
+        // Find deployments related to this work order item
+        const relatedDeployments = await db
+          .select()
+          .from(deployments)
+          .where(eq(deployments.workOrderItemId, item.id));
+
+        // Update deployments to expired status
+        for (const deployment of relatedDeployments) {
+          if (deployment.status !== "expired") {
+            await db
+              .update(deployments)
+              .set({ 
+                status: "expired",
+                removedAt: new Date()
+              })
+              .where(eq(deployments.id, deployment.id));
+            expiredCount.deployments++;
+          }
+        }
+
+        // Make slots available again if they're not blocked
+        if (item.customSlotId) {
+          const slot = await db
+            .select()
+            .from(slots)
+            .where(eq(slots.slotId, item.customSlotId))
+            .limit(1);
+
+          if (slot.length > 0 && !slot[0].isBlocked && slot[0].status !== "available") {
+            // Check if there are any other active bookings for this slot
+            const otherItems = await db
+              .select()
+              .from(workOrderItems)
+              .where(
+                and(
+                  eq(workOrderItems.customSlotId, item.customSlotId),
+                  gte(workOrderItems.endDate, todayStr)
+                )
+              );
+
+            // Only make available if no other active bookings exist
+            if (otherItems.length === 0) {
+              await db
+                .update(slots)
+                .set({ status: "available" })
+                .where(eq(slots.id, slot[0].id));
+              expiredCount.slots++;
+            }
+          }
+        }
       }
+
+      console.log(`Auto-expiry completed:`, expiredCount);
     } catch (error) {
       console.error("Error checking expired campaigns:", error);
     }

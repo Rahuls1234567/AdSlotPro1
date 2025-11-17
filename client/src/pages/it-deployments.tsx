@@ -56,19 +56,78 @@ export default function ITDeploymentsPage() {
     queryKey: ["/api/release-orders", { status: "accepted" }],
   });
 
-  // Combine both to get all items
-  const allOrders = [...acceptedOrders, ...acceptedOrdersAlt.filter(a => !acceptedOrders.some(b => b.releaseOrder.id === a.releaseOrder.id))];
+  // Fetch deployed release orders to show already deployed items
+  const { data: deployedOrders = [] } = useQuery<ReleaseOrderEntry[]>({
+    queryKey: ["/api/release-orders", { status: "deployed" }],
+  });
+
+  // Note: We don't fetch ready_for_material orders here because magazine slots go to Material team, not IT team
+  // Only fetch orders that are relevant for IT team (ready_for_it, accepted, deployed)
+
+  // Combine all to get all items (remove duplicates by release order ID)
+  // Exclude ready_for_material orders as they contain magazine slots for Material team
+  const allOrders = useMemo(() => {
+    const combined = [...acceptedOrders, ...acceptedOrdersAlt, ...deployedOrders];
+    const unique = new Map();
+    combined.forEach(order => {
+      const roId = order.releaseOrder.id;
+      if (!unique.has(roId)) {
+        unique.set(roId, order);
+      }
+    });
+    return Array.from(unique.values());
+  }, [acceptedOrders, acceptedOrdersAlt, deployedOrders]);
 
   // Fetch deployments from database
   const { data: deployments = [], isLoading: loadingDeployments } = useQuery<any[]>({
     queryKey: ["/api/deployments"],
   });
 
+  // Fetch ALL release orders to ensure we capture all deployments regardless of status
+  // This ensures deployed items show up even if release order status changed
+  const { data: allReleaseOrders = [] } = useQuery<ReleaseOrderEntry[]>({
+    queryKey: ["/api/release-orders"],
+    enabled: deployments.length > 0, // Only fetch if we have deployments
+  });
+
+  // Combine all orders - prioritize status-specific ones, then add any missing ones from allReleaseOrders
+  // Exclude ready_for_material orders as they contain magazine slots for Material team
+  const allOrdersWithDeployments = useMemo(() => {
+    const combined = [...allOrders];
+    const existingIds = new Set(allOrders.map(o => o.releaseOrder.id));
+    
+    // Add any release orders from allReleaseOrders that have deployments but aren't in allOrders
+    // But exclude ready_for_material status (magazine slots go to Material team)
+    if (allReleaseOrders.length > 0 && deployments.length > 0) {
+      const deploymentRoIds = new Set(deployments.map((d: any) => d.releaseOrderId).filter(Boolean));
+      allReleaseOrders.forEach(order => {
+        // Skip ready_for_material orders - they're for Material team
+        if (order.releaseOrder.status === 'ready_for_material') return;
+        
+        if (deploymentRoIds.has(order.releaseOrder.id) && !existingIds.has(order.releaseOrder.id)) {
+          combined.push(order);
+          existingIds.add(order.releaseOrder.id);
+        }
+      });
+    }
+    
+    return combined;
+  }, [allOrders, allReleaseOrders, deployments]);
+
   // Get items that need deployment (have banners)
+  // Exclude magazine slots - they go to Material team, not IT team
+  // Only include: website, mobile, email, whatsapp slots
   const itemsToDeploy = useMemo(() => {
-    return allOrders.flatMap((entry) =>
+    return allOrdersWithDeployments.flatMap((entry) =>
       entry.items
-        .filter((it: any) => !it.addonType && it.bannerUrl)
+        .filter((it: any) => {
+          // Filter out addons
+          if (it.addonType) return false;
+          // Filter out magazine slots - they go to Material team
+          if (it.slot?.mediaType === 'magazine') return false;
+          // Only include items with banners
+          return !!it.bannerUrl;
+        })
         .map((it: any) => {
           // Find deployment for this work order item
           const deployment = deployments.find((d: any) => d.workOrderItemId === it.id);
@@ -112,7 +171,7 @@ export default function ITDeploymentsPage() {
           };
         })
     );
-  }, [allOrders, deployments]);
+  }, [allOrdersWithDeployments, deployments]);
 
   // Separate by status
   const pendingItems = itemsToDeploy.filter((item) => item.deploymentStatus === "pending");
@@ -178,6 +237,7 @@ export default function ITDeploymentsPage() {
         pageType: item.slot.pageType,
         position: item.slot.position,
         dimensions: item.slot.dimensions,
+        magazinePageNumber: item.slot.magazinePageNumber,
       };
     }
     return {
@@ -185,14 +245,23 @@ export default function ITDeploymentsPage() {
       pageType: "Unknown",
       position: "Unknown",
       dimensions: "Unknown",
+      magazinePageNumber: null,
     };
   };
 
   const renderDeploymentItem = (item: any, showActions = true) => {
     const slotInfo = getSlotInfo(item);
-    const section = slotInfo.mediaType === 'website'
-      ? `Website • ${PAGE_LABELS[slotInfo.pageType] ?? humanize(slotInfo.pageType)}`
-      : humanize(slotInfo.mediaType);
+    let section = '';
+    if (slotInfo.mediaType === 'website') {
+      section = `Website • ${PAGE_LABELS[slotInfo.pageType] ?? humanize(slotInfo.pageType)}`;
+    } else if (slotInfo.mediaType === 'magazine') {
+      section = `Magazine • ${slotInfo.position || 'N/A'}`;
+      if (item.slot?.magazinePageNumber) {
+        section += ` (Page ${item.slot.magazinePageNumber})`;
+      }
+    } else {
+      section = humanize(slotInfo.mediaType);
+    }
     
     const isExpiringSoon = expiringSoon.some(exp => exp.id === item.id);
     const deployment = item.deployment;
@@ -201,7 +270,10 @@ export default function ITDeploymentsPage() {
       <Card key={`${item.releaseOrder.id}-${item.id}`}>
         <CardHeader className="flex flex-row items-center justify-between">
           <div>
-            <CardTitle className="text-lg">{item.releaseOrder.customRoNumber || `RO #${item.releaseOrder.id}`} • {item.releaseOrder.workOrder?.customWorkOrderId || `WO #${item.releaseOrder.workOrderId}`}</CardTitle>
+            <CardTitle className="text-lg">
+              {item.releaseOrder.customRoNumber || `RO #${item.releaseOrder.id}`}
+              {item.workOrder?.customWorkOrderId && ` • ${item.workOrder.customWorkOrderId}`}
+            </CardTitle>
             <CardDescription>
               {item.client?.name || item.workOrder?.contactName || `Client #${item.workOrder?.clientId}`}
             </CardDescription>
@@ -217,6 +289,9 @@ export default function ITDeploymentsPage() {
                 <p className="text-muted-foreground">Slot Details</p>
                 <p className="font-medium">{section}</p>
                 <p className="text-xs text-muted-foreground">
+                  {slotInfo.mediaType === 'magazine' && slotInfo.magazinePageNumber 
+                    ? `Page ${slotInfo.magazinePageNumber} • ` 
+                    : ''}
                   Position: {slotInfo.position} • {slotInfo.dimensions}
                 </p>
               </div>
@@ -373,7 +448,19 @@ export default function ITDeploymentsPage() {
             </Card>
           ) : (
             <div className="space-y-4">
-              {pendingItems.map((item) => renderDeploymentItem(item, true))}
+              {pendingItems
+                .slice()
+                .sort((a, b) => {
+                  // Sort by release order issuedAt (latest first)
+                  const dateA = a.releaseOrder?.issuedAt ? new Date(a.releaseOrder.issuedAt).getTime() : 0;
+                  const dateB = b.releaseOrder?.issuedAt ? new Date(b.releaseOrder.issuedAt).getTime() : 0;
+                  // If dates are equal, sort by ID (latest first)
+                  if (dateB === dateA) {
+                    return (b.releaseOrder?.id || 0) - (a.releaseOrder?.id || 0);
+                  }
+                  return dateB - dateA;
+                })
+                .map((item) => renderDeploymentItem(item, true))}
             </div>
           )}
         </TabsContent>
@@ -397,7 +484,23 @@ export default function ITDeploymentsPage() {
             </Card>
           ) : (
             <div className="space-y-4">
-              {deployedItems.map((item) => renderDeploymentItem(item, false))}
+              {deployedItems
+                .slice()
+                .sort((a, b) => {
+                  // Sort by deployment date (latest first), fallback to release order issuedAt
+                  const dateA = a.deployment?.deployedAt 
+                    ? new Date(a.deployment.deployedAt).getTime() 
+                    : (a.releaseOrder?.issuedAt ? new Date(a.releaseOrder.issuedAt).getTime() : 0);
+                  const dateB = b.deployment?.deployedAt 
+                    ? new Date(b.deployment.deployedAt).getTime() 
+                    : (b.releaseOrder?.issuedAt ? new Date(b.releaseOrder.issuedAt).getTime() : 0);
+                  // If dates are equal, sort by ID (latest first)
+                  if (dateB === dateA) {
+                    return (b.deployment?.id || b.releaseOrder?.id || 0) - (a.deployment?.id || a.releaseOrder?.id || 0);
+                  }
+                  return dateB - dateA;
+                })
+                .map((item) => renderDeploymentItem(item, false))}
             </div>
           )}
         </TabsContent>
@@ -421,7 +524,28 @@ export default function ITDeploymentsPage() {
             </Card>
           ) : (
             <div className="space-y-4">
-              {expiredItems.map((item) => renderDeploymentItem(item, false))}
+              {expiredItems
+                .slice()
+                .sort((a, b) => {
+                  // Sort by end date (latest first)
+                  const dateA = new Date(a.endDate).getTime();
+                  const dateB = new Date(b.endDate).getTime();
+                  // If end dates are equal, sort by deployment date or release order issuedAt (latest first)
+                  if (dateB === dateA) {
+                    const deployDateA = a.deployment?.deployedAt 
+                      ? new Date(a.deployment.deployedAt).getTime() 
+                      : (a.releaseOrder?.issuedAt ? new Date(a.releaseOrder.issuedAt).getTime() : 0);
+                    const deployDateB = b.deployment?.deployedAt 
+                      ? new Date(b.deployment.deployedAt).getTime() 
+                      : (b.releaseOrder?.issuedAt ? new Date(b.releaseOrder.issuedAt).getTime() : 0);
+                    if (deployDateB === deployDateA) {
+                      return (b.releaseOrder?.id || 0) - (a.releaseOrder?.id || 0);
+                    }
+                    return deployDateB - deployDateA;
+                  }
+                  return dateB - dateA;
+                })
+                .map((item) => renderDeploymentItem(item, false))}
             </div>
           )}
         </TabsContent>

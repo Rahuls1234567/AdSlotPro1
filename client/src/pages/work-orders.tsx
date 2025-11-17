@@ -171,7 +171,6 @@ export default function WorkOrdersPage() {
                   <div className="text-right">
                     <div className="flex items-center justify-end gap-2 mb-1">
                       <Button size="sm" variant="outline" onClick={(e) => { e.stopPropagation(); setInfoWo(workOrder); }}>Info</Button>
-                      <Button size="sm" variant="destructive" onClick={(e) => { e.stopPropagation(); setRejectWo(workOrder); }}>Reject</Button>
                     </div>
                     <div className="flex items-center justify-end gap-2">
                       <Badge variant="secondary">{workOrder.status.replace(/_/g, " ")}</Badge>

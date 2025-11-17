@@ -49,8 +49,29 @@ export async function setupVite(app: Express, server: Server) {
     appType: "custom",
   });
 
-  app.use(vite.middlewares);
+  // Only use Vite middleware for non-API routes
+  // IMPORTANT: This must come AFTER all API routes are registered
+  app.use((req, res, next) => {
+    // Explicitly skip API routes - they should be handled by registerRoutes
+    if (req.path.startsWith("/api")) {
+      // Don't let Vite middleware touch API routes
+      return next();
+    }
+    // For non-API routes, use Vite middleware
+    vite.middlewares(req, res, next);
+  });
+  
   app.use("*", async (req, res, next) => {
+    // Skip API routes - they should be handled by registerRoutes
+    // If we reach here with an API route, it means the route wasn't found
+    if (req.path.startsWith("/api")) {
+      // Return JSON 404 instead of HTML
+      if (!res.headersSent) {
+        res.status(404).json({ error: "API route not found" });
+      }
+      return;
+    }
+    
     const __dirname = path.dirname(fileURLToPath(import.meta.url));
     const url = req.originalUrl;
 

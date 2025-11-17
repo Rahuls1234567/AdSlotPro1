@@ -10,6 +10,52 @@ import { useAuth } from "@/lib/auth-context";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
+// Component to calculate and display payment status for a work order
+function PaymentStatusDisplay({ releaseOrder, workOrder }: { releaseOrder: any; workOrder?: any }) {
+  const customWorkOrderId = releaseOrder.customWorkOrderId || workOrder?.customWorkOrderId;
+  
+  // Fetch installments if payment mode is installment
+  const { data: installments = [] } = useQuery<Array<{ id: number; amount: string; dueDate: string; status: string }>>({
+    queryKey: customWorkOrderId ? [`/api/installments/work-order/${customWorkOrderId}`] : [],
+    enabled: !!customWorkOrderId,
+  });
+
+  const paymentMode = workOrder?.paymentMode;
+  const isInstallment = paymentMode === 'installment';
+
+  const paymentStatus = useMemo(() => {
+    // If payment status is already completed, show Paid
+    if (releaseOrder.paymentStatus === 'completed') {
+      return 'Paid';
+    }
+
+    // If installment mode, calculate based on installments
+    if (isInstallment && installments.length > 0) {
+      const paidCount = installments.filter(inst => inst.status === 'completed').length;
+      const totalCount = installments.length;
+      
+      if (paidCount === 0) {
+        return 'Not Paid';
+      } else if (paidCount === totalCount) {
+        return 'Paid';
+      } else {
+        return `${paidCount} of ${totalCount} Installments Paid`;
+      }
+    }
+
+    // Default: use release order payment status
+    return releaseOrder.paymentStatus === 'completed' ? 'Paid' : 'Not Paid';
+  }, [releaseOrder.paymentStatus, isInstallment, installments]);
+
+  const isPaid = paymentStatus === 'Paid' || (isInstallment && installments.length > 0 && installments.every(inst => inst.status === 'completed'));
+
+  return (
+    <div className={isPaid ? 'font-medium text-emerald-600' : 'font-medium text-orange-600'}>
+      {paymentStatus}
+    </div>
+  );
+}
+
 export default function ReleaseOrderDetailPage() {
   const { user } = useAuth();
   const { toast } = useToast();
@@ -207,9 +253,7 @@ export default function ReleaseOrderDetailPage() {
               </div>
               <div className="space-y-1">
                 <div className="text-muted-foreground">Payment Status</div>
-                <div className={ro?.paymentStatus === 'completed' ? 'font-medium text-emerald-600' : 'font-medium text-orange-600'}>
-                  {ro?.paymentStatus === 'completed' ? 'Paid' : 'Not Paid'}
-                </div>
+                <PaymentStatusDisplay releaseOrder={ro} workOrder={wo} />
               </div>
               <div className="space-y-1">
                 <div className="text-muted-foreground">Created</div>

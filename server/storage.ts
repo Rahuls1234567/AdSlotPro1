@@ -537,8 +537,9 @@ export class DbStorage implements IStorage {
   }
 
   /**
-   * Generate the next work order ID based on media type and year
+   * Generate the next work order ID based on media type and year range
    * Format: WOWEB25260001, WOEMI25260001, WOWAP25260001, WOMAG25260001
+   * Year range format: last 2 digits of current year + last 2 digits of next year (e.g., 2526 for 2025-2026, 2627 for 2026-2027)
    */
   private async generateNextWorkOrderId(mediaType: "email" | "whatsapp" | "website" | "magazine"): Promise<string> {
     // Map media types to prefixes
@@ -551,11 +552,13 @@ export class DbStorage implements IStorage {
     
     const prefix = prefixMap[mediaType] || "WEB";
     const currentYear = new Date().getFullYear();
-    const year = String(currentYear); // Full 4-digit year (2026, 2027, etc.)
+    const nextYear = currentYear + 1;
+    // Year range format: last 2 digits of current year + last 2 digits of next year (e.g., 2526 for 2025-2026, 2627 for 2026-2027)
+    const yearRange = String(currentYear).slice(-2) + String(nextYear).slice(-2);
     
-    // Find all work orders with matching prefix and year
+    // Find all work orders with matching prefix and year range
     const allWorkOrders = await db.select({ customWorkOrderId: workOrders.customWorkOrderId }).from(workOrders);
-    const pattern = new RegExp(`^WO${prefix}${year}(\\d+)$`, "i");
+    const pattern = new RegExp(`^WO${prefix}${yearRange}(\\d+)$`, "i");
     
     let maxNumber = 0;
     for (const wo of allWorkOrders) {
@@ -572,12 +575,13 @@ export class DbStorage implements IStorage {
     
     // Generate next number
     const nextNumber = maxNumber + 1;
-    return `WO${prefix}${year}${String(nextNumber).padStart(4, "0")}`;
+    return `WO${prefix}${yearRange}${String(nextNumber).padStart(4, "0")}`;
   }
 
   /**
-   * Generate the next release order ID based on work order's media type and year
+   * Generate the next release order ID based on work order's media type and year range
    * Format: ROWEB25260001, ROEMI25260001, ROWAP25260001, ROMAG25260001
+   * Year range format: last 2 digits of current year + last 2 digits of next year (e.g., 2526 for 2025-2026, 2627 for 2026-2027)
    */
   private async generateNextReleaseOrderId(workOrderId: number): Promise<string> {
     // Get the work order to determine media type
@@ -593,11 +597,13 @@ export class DbStorage implements IStorage {
     
     const prefix = prefixMap[mediaType] || "WEB";
     const currentYear = new Date().getFullYear();
-    const year = String(currentYear); // Full 4-digit year (2026, 2027, etc.)
+    const nextYear = currentYear + 1;
+    // Year range format: last 2 digits of current year + last 2 digits of next year (e.g., 2526 for 2025-2026, 2627 for 2026-2027)
+    const yearRange = String(currentYear).slice(-2) + String(nextYear).slice(-2);
     
-    // Find all release orders with matching prefix and year
+    // Find all release orders with matching prefix and year range
     const allReleaseOrders = await db.select({ customRoNumber: releaseOrders.customRoNumber }).from(releaseOrders);
-    const pattern = new RegExp(`^RO${prefix}${year}(\\d+)$`, "i");
+    const pattern = new RegExp(`^RO${prefix}${yearRange}(\\d+)$`, "i");
     
     let maxNumber = 0;
     for (const ro of allReleaseOrders) {
@@ -614,7 +620,7 @@ export class DbStorage implements IStorage {
     
     // Generate next number
     const nextNumber = maxNumber + 1;
-    return `RO${prefix}${year}${String(nextNumber).padStart(4, "0")}`;
+    return `RO${prefix}${yearRange}${String(nextNumber).padStart(4, "0")}`;
   }
 
   /**

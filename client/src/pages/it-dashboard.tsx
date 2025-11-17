@@ -45,9 +45,17 @@ export default function ITDashboard() {
 
   // Get items that need deployment (have banners)
   // Only show items that are NOT yet deployed
+  // Exclude magazine slots - they go to Material team, not IT team
   const itemsToDeploy = acceptedOrders.flatMap((entry) =>
     entry.items
-      .filter((it: any) => !it.addonType && it.bannerUrl)
+      .filter((it: any) => {
+        // Filter out addons
+        if (it.addonType) return false;
+        // Filter out magazine slots - they go to Material team
+        if (it.slot?.mediaType === 'magazine') return false;
+        // Only include items with banners
+        return !!it.bannerUrl;
+      })
       .map((it: any) => {
         // Find deployment for this work order item
         const deployment = deployments.find((d: any) => d.workOrderItemId === it.id);
@@ -66,10 +74,13 @@ export default function ITDashboard() {
 
   // Show all release orders ready for IT (with status "ready_for_it")
   // Filter to show only those that have at least one pending item
+  // Exclude magazine slots - they go to Material team
   const releaseOrdersWithPendingItems = acceptedOrders.filter((entry) => {
     // Check if release order has any items that need deployment
     const hasPendingItems = entry.items.some((it: any) => {
+      // Filter out addons and magazine slots
       if (it.addonType || !it.bannerUrl) return false;
+      if (it.slot?.mediaType === 'magazine') return false;
       const deployment = deployments.find((d: any) => d.workOrderItemId === it.id);
       return !deployment || deployment.status !== "deployed";
     });
@@ -218,17 +229,6 @@ export default function ITDashboard() {
             <p className="text-xs text-muted-foreground">All time</p>
           </CardContent>
         </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between gap-1 space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">System Status</CardTitle>
-            <CheckCircle className="h-4 w-4 text-green-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-green-500">Operational</div>
-            <p className="text-xs text-muted-foreground">All systems running</p>
-          </CardContent>
-        </Card>
       </div>
 
       <div className="space-y-6">
@@ -251,7 +251,15 @@ export default function ITDashboard() {
             </Card>
           ) : (
             <div className="grid gap-4">
-              {itemsToDeploy.map((item, idx) => {
+              {itemsToDeploy
+                .slice()
+                .sort((a, b) => {
+                  // Sort by release order issuedAt (latest first)
+                  const dateA = a.releaseOrder?.issuedAt ? new Date(a.releaseOrder.issuedAt).getTime() : 0;
+                  const dateB = b.releaseOrder?.issuedAt ? new Date(b.releaseOrder.issuedAt).getTime() : 0;
+                  return dateB - dateA;
+                })
+                .map((item, idx) => {
                 const slotInfo = getSlotInfo(item);
                 const section = slotInfo.mediaType === 'website'
                   ? `Website • ${PAGE_LABELS[slotInfo.pageType] ?? humanize(slotInfo.pageType)}`
@@ -358,14 +366,27 @@ export default function ITDashboard() {
             </Card>
           ) : (
             <div className="grid gap-4">
-              {allReleaseOrdersForDisplay.map((entry) => {
-                // Count pending items for this release order
+              {allReleaseOrdersForDisplay
+                .slice()
+                .sort((a, b) => {
+                  // Sort by release order issuedAt (latest first)
+                  const dateA = a.releaseOrder?.issuedAt ? new Date(a.releaseOrder.issuedAt).getTime() : 0;
+                  const dateB = b.releaseOrder?.issuedAt ? new Date(b.releaseOrder.issuedAt).getTime() : 0;
+                  return dateB - dateA;
+                })
+                .map((entry) => {
+                // Count pending items for this release order (exclude magazine slots)
                 const pendingItemsCount = entry.items.filter((it: any) => {
                   if (it.addonType || !it.bannerUrl) return false;
+                  if (it.slot?.mediaType === 'magazine') return false; // Exclude magazine slots
                   const deployment = deployments.find((d: any) => d.workOrderItemId === it.id);
                   return !deployment || deployment.status !== "deployed";
                 }).length;
-                const totalItemsCount = entry.items.filter((it: any) => !it.addonType && it.bannerUrl).length;
+                const totalItemsCount = entry.items.filter((it: any) => {
+                  if (it.addonType || !it.bannerUrl) return false;
+                  if (it.slot?.mediaType === 'magazine') return false; // Exclude magazine slots
+                  return true;
+                }).length;
                 const allDeployed = totalItemsCount > 0 && pendingItemsCount === 0;
                 
                 return (
@@ -382,7 +403,7 @@ export default function ITDashboard() {
                           Work Order: {entry.releaseOrder.workOrder?.customWorkOrderId || `WO #${entry.releaseOrder.workOrderId}`}
                         </div>
                         <div className="text-xs text-muted-foreground mt-1">
-                          {formatCurrency(entry.workOrder?.totalAmount)} • {entry.items.filter((it: any) => !it.addonType).length} item(s)
+                          {formatCurrency(entry.workOrder?.totalAmount)} • {entry.items.filter((it: any) => !it.addonType && it.slot?.mediaType !== 'magazine').length} item(s)
                         </div>
                       </CardDescription>
                     </div>
@@ -403,7 +424,7 @@ export default function ITDashboard() {
                       Issued: {entry.releaseOrder.issuedAt ? new Date(entry.releaseOrder.issuedAt).toLocaleString() : '—'}
                     </div>
                     <div className="text-xs text-muted-foreground">
-                      Banners ready: {entry.items.filter((it: any) => !it.addonType && it.bannerUrl).length} / {entry.items.filter((it: any) => !it.addonType).length}
+                      Banners ready: {entry.items.filter((it: any) => !it.addonType && it.bannerUrl && it.slot?.mediaType !== 'magazine').length} / {entry.items.filter((it: any) => !it.addonType && it.slot?.mediaType !== 'magazine').length}
                       {pendingItemsCount > 0 && (
                         <span className="ml-2 font-medium text-orange-600">
                           • {pendingItemsCount} pending deployment

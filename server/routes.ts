@@ -6,8 +6,8 @@ import fs from "fs";
 import PDFDocument from "pdfkit";
 import { storage } from "./storage";
 import { db, pool } from "./db";
-import { banners, versionHistory, workOrders, workOrderItems, releaseOrders, releaseOrderItems, invoices, activityLogs, deployments, bookings, payments, analytics, proposals } from "@shared/schema";
-import { eq, and, sql } from "drizzle-orm";
+import { banners, versionHistory, workOrders, workOrderItems, releaseOrders, releaseOrderItems, invoices, activityLogs, deployments, bookings, payments, analytics, proposals, slots, installments } from "@shared/schema";
+import { eq, and, sql, lt, gte } from "drizzle-orm";
 import { insertUserSchema, insertOtpCodeSchema, insertSlotSchema, insertBookingSchema, insertBannerSchema, insertApprovalSchema, signupSchema, users, type Slot } from "@shared/schema";
 import { notificationService } from "./services/notification";
 import { analyticsService } from "./services/analytics";
@@ -151,7 +151,7 @@ function numberToIndianWords(amount: number): string {
 // Helper function to get work order by custom ID or integer ID
 async function getWorkOrderByIdParam(idParam: string) {
   if (idParam.startsWith('WO')) {
-    // It's a custom work order ID (e.g., WOWEB20250005)
+    // It's a custom work order ID (e.g., WOWEB25260005)
     return await storage.getWorkOrderByCustomId(idParam);
   } else {
     // It's an integer ID (legacy support)
@@ -164,7 +164,7 @@ async function getWorkOrderByIdParam(idParam: string) {
 // Helper function to get release order by custom ID or integer ID
 async function getReleaseOrderByIdParam(idParam: string) {
   if (idParam.startsWith('RO')) {
-    // It's a custom release order ID (e.g., ROWEB20250001)
+    // It's a custom release order ID (e.g., ROWEB25260001)
     return await storage.getReleaseOrderByCustomId(idParam);
   } else {
     // It's an integer ID (legacy support)
@@ -499,6 +499,8 @@ export function registerRoutes(app: Express) {
         const items = slotCustomId ? allWorkOrderItems.filter((it: any) => it.customSlotId === slotCustomId) : [];
         let hasBooked = false;
         let bookedWoId: number | null = null;
+        const today = new Date();
+        today.setHours(0, 0, 0, 0); // Reset to start of day for comparison
         for (const it of items) {
           const wo = (it as any).customWorkOrderId 
             ? woByCustomId.get((it as any).customWorkOrderId)
@@ -506,8 +508,11 @@ export function registerRoutes(app: Express) {
           if (!wo) continue;
           // Consider WOs that are not rejected
           if (wo.status === "rejected") continue;
-          const iStart = new Date(it.startDate as any);
+          // Skip expired work order items (endDate < today)
           const iEnd = new Date(it.endDate as any);
+          iEnd.setHours(0, 0, 0, 0);
+          if (iEnd < today) continue; // Expired items don't block availability
+          const iStart = new Date(it.startDate as any);
           const overlap = iStart <= rangeEnd && iEnd >= rangeStart;
           if (overlap) {
             // Treat any requested/processing (draft/quoted) and later states as booked for availability
@@ -577,11 +582,43 @@ export function registerRoutes(app: Express) {
   });
 
   app.patch("/api/slots/:id", async (req, res) => {
-    const slot = await storage.updateSlot(parseInt(req.params.id), req.body);
-    if (!slot) {
-      return res.status(404).json({ error: "Slot not found" });
+    try {
+      const slot = await storage.updateSlot(parseInt(req.params.id), req.body);
+      if (!slot) {
+        return res.status(404).json({ error: "Slot not found" });
+      }
+      res.json(slot);
+    } catch (error: any) {
+      res.status(400).json({ error: error.message });
     }
-    res.json(slot);
+  });
+
+  app.delete("/api/slots/:id", async (req, res) => {
+    try {
+      const slotId = parseInt(req.params.id);
+      if (isNaN(slotId)) {
+        return res.status(400).json({ error: "Invalid slot ID" });
+      }
+      
+      // Check if slot exists
+      const slot = await storage.getSlot(slotId);
+      if (!slot) {
+        return res.status(404).json({ error: "Slot not found" });
+      }
+      
+      // Delete the slot
+      await db.delete(slots).where(eq(slots.id, slotId));
+      res.json({ success: true, message: "Slot deleted successfully" });
+    } catch (error: any) {
+      // Handle foreign key constraint errors
+      if (error.code === "23503" || error.message?.includes("foreign key")) {
+        return res.status(400).json({ 
+          error: "Cannot delete slot. The slot has associated records (bookings, work orders, etc.). Please remove these records first." 
+        });
+      }
+      console.error("Error deleting slot:", error);
+      res.status(500).json({ error: error.message || "Failed to delete slot" });
+    }
   });
 
   // Slot state transition routes
@@ -1379,25 +1416,264 @@ export function registerRoutes(app: Express) {
     }
   });
 
-  // Get all installments for a work order (via bookings)
+  // Get all installments for a work order (via bookings and invoices with due dates)
   app.get("/api/installments/work-order/:workOrderId", async (req, res) => {
     try {
-      const workOrderId = parseInt(req.params.workOrderId);
-      const wo = await storage.getWorkOrder(workOrderId);
-      if (!wo || !wo.customWorkOrderId) {
+      const idParam = req.params.workOrderId;
+      if (!idParam) {
+        return res.status(400).json({ error: "Work order ID is required" });
+      }
+      // Use helper function to handle both custom IDs (WO...) and integer IDs
+      let wo;
+      try {
+        wo = await getWorkOrderByIdParam(idParam);
+      } catch (err: any) {
+        console.error(`[GET /api/installments/work-order/:workOrderId] Error getting work order ${idParam}:`, err);
+        return res.status(400).json({ error: err.message || "Invalid work order ID" });
+      }
+      
+      // If work order doesn't exist, return empty array (not an error)
+      if (!wo) {
         return res.json([]);
       }
-      const allBookings = await db.select().from(bookings).where(eq(bookings.customWorkOrderId, wo.customWorkOrderId));
+      
+      // If work order exists but has no custom ID, return empty array
+      if (!wo.customWorkOrderId) {
+        return res.json([]);
+      }
       const allInstallments = [];
       
+      // Get installments from bookings table
+      const allBookings = await db.select().from(bookings).where(eq(bookings.customWorkOrderId, wo.customWorkOrderId));
       for (const booking of allBookings) {
         const installments = await storage.getInstallmentsByBooking(booking.id);
         allInstallments.push(...installments);
       }
       
+      // Also get invoices with due dates (created when manager sets installment schedule)
+      const invoicesWithDueDates = await db
+        .select()
+        .from(invoices)
+        .where(
+          and(
+            eq(invoices.customWorkOrderId, wo.customWorkOrderId),
+            sql`${invoices.dueDate} IS NOT NULL`
+          )
+        );
+      
+      // Convert invoices to installment format
+      for (const invoice of invoicesWithDueDates) {
+        // Check if this invoice amount/date already exists as an installment
+        // Compare as strings to handle decimal precision differences
+        const existingInstallment = allInstallments.find(
+          inst => String(inst.amount) === String(invoice.amount) && String(inst.dueDate) === String(invoice.dueDate)
+        );
+        
+        if (!existingInstallment) {
+          // If invoice is paid, check if there's a matching installment that's also paid
+          // Otherwise use invoice status
+          let installmentStatus = invoice.status === "completed" ? "completed" : "pending";
+          let installmentId = invoice.id; // Use invoice ID as fallback
+          let bookingId = null;
+          
+          // Try to find matching installment from installments table to get accurate status and real ID
+          for (const booking of allBookings) {
+            const bookingInstallments = await storage.getInstallmentsByBooking(booking.id);
+            const matchingInst = bookingInstallments.find(
+              inst => String(inst.amount) === String(invoice.amount) && String(inst.dueDate) === String(invoice.dueDate)
+            );
+            if (matchingInst) {
+              installmentStatus = matchingInst.status;
+              installmentId = matchingInst.id; // Use real installment ID
+              bookingId = matchingInst.bookingId;
+              break;
+            }
+          }
+          
+          allInstallments.push({
+            id: installmentId,
+            bookingId: bookingId,
+            amount: invoice.amount,
+            dueDate: invoice.dueDate,
+            status: installmentStatus,
+            createdAt: invoice.generatedAt,
+            paidAt: invoice.status === "completed" ? new Date() : null,
+            isInvoiceBased: !bookingId, // Flag to indicate this came from invoice
+          } as any);
+        } else {
+          // Update existing installment status from invoice if invoice is paid
+          if (invoice.status === "completed" && existingInstallment.status !== "completed") {
+            existingInstallment.status = "completed";
+            existingInstallment.paidAt = new Date();
+          }
+        }
+      }
+      
+      // Sort by due date (handle invalid dates gracefully)
+      allInstallments.sort((a, b) => {
+        try {
+          const dateA = a.dueDate ? new Date(a.dueDate).getTime() : 0;
+          const dateB = b.dueDate ? new Date(b.dueDate).getTime() : 0;
+          if (isNaN(dateA)) return 1;
+          if (isNaN(dateB)) return -1;
+          return dateA - dateB;
+        } catch {
+          return 0;
+        }
+      });
+      
       res.json(allInstallments);
     } catch (error: any) {
-      res.status(400).json({ error: error.message });
+      console.error(`[GET /api/installments/work-order/:workOrderId] Unexpected error for ${req.params.workOrderId}:`, error);
+      res.status(400).json({ error: error.message || "Failed to fetch installments" });
+    }
+  });
+
+  // Mark an installment as paid
+  app.post("/api/installments/:id/pay", async (req, res) => {
+    console.log(`[POST /api/installments/:id/pay] Route handler called with ID: ${req.params.id}`);
+    // Ensure we send JSON, not HTML
+    res.setHeader('Content-Type', 'application/json');
+    try {
+      const id = parseInt(req.params.id);
+      if (isNaN(id)) {
+        return res.status(400).json({ error: "Invalid installment ID" });
+      }
+      
+      let installmentResult = await db.select().from(installments).where(eq(installments.id, id)).limit(1);
+      
+      // If not found in installments table, it might be an invoice ID (from invoice-based installments)
+      // Try to find the invoice and create/update the installment
+      if (!installmentResult || installmentResult.length === 0) {
+        // Check if this ID is an invoice ID
+        const invoiceResult = await db.select().from(invoices).where(eq(invoices.id, id)).limit(1);
+        if (invoiceResult && invoiceResult.length > 0) {
+          const invoice = invoiceResult[0];
+          if (invoice.dueDate && invoice.customWorkOrderId) {
+            // This is an invoice-based installment, find or create the actual installment
+            const wo = await storage.getWorkOrderByCustomId(invoice.customWorkOrderId);
+            if (wo && wo.customWorkOrderId) {
+              const allBookings = await db.select().from(bookings).where(eq(bookings.customWorkOrderId, wo.customWorkOrderId));
+              
+              // Find matching installment by amount and due date
+              for (const booking of allBookings) {
+                const bookingInstallments = await storage.getInstallmentsByBooking(booking.id);
+                const matchingInst = bookingInstallments.find(
+                  inst => String(inst.amount) === String(invoice.amount) && String(inst.dueDate) === String(invoice.dueDate)
+                );
+                if (matchingInst) {
+                  installmentResult = [matchingInst];
+                  break;
+                }
+              }
+              
+              // If still not found, create a new installment entry
+              if ((!installmentResult || installmentResult.length === 0) && allBookings.length > 0) {
+                const newInstallment = await storage.createInstallment({
+                  bookingId: allBookings[0].id,
+                  amount: String(invoice.amount),
+                  dueDate: invoice.dueDate as any,
+                  status: "pending" as any,
+                } as any);
+                installmentResult = [newInstallment];
+              }
+            }
+          }
+        }
+        
+        if (!installmentResult || installmentResult.length === 0) {
+          return res.status(404).json({ error: "Installment not found" });
+        }
+      }
+      
+      const inst = installmentResult[0];
+      const actualInstallmentId = inst.id; // Use the actual installment ID, not the param (which might be an invoice ID)
+      
+      // Update installment status
+      await db.update(installments)
+        .set({ 
+          status: "completed" as any,
+          paidAt: new Date()
+        })
+        .where(eq(installments.id, actualInstallmentId));
+      
+      // Also update corresponding invoice if it exists
+      if (inst.bookingId) {
+        const bookingResult = await db.select().from(bookings).where(eq(bookings.id, inst.bookingId)).limit(1);
+        if (bookingResult && bookingResult.length > 0 && bookingResult[0].customWorkOrderId) {
+          // Find invoice with matching amount and due date
+          const matchingInvoices = await db.select()
+            .from(invoices)
+            .where(
+              and(
+                eq(invoices.customWorkOrderId, bookingResult[0].customWorkOrderId),
+                eq(invoices.amount, inst.amount),
+                sql`${invoices.dueDate} = ${inst.dueDate}`
+              )
+            );
+          
+          for (const inv of matchingInvoices) {
+            if (inv.status !== "completed") {
+              await db.update(invoices)
+                .set({ status: "completed" as any })
+                .where(eq(invoices.id, inv.id));
+            }
+          }
+        }
+      }
+      
+      // Create payment record
+      if (inst.bookingId) {
+        try {
+          await storage.createPayment({
+            bookingId: inst.bookingId,
+            amount: String(inst.amount),
+            paymentDate: new Date(),
+            status: "completed" as any,
+            paymentMethod: "installment" as any,
+          });
+        } catch (paymentError: any) {
+          // Don't fail payment if payment record creation fails
+        }
+      }
+      
+      // Check if all installments are paid and update work order status accordingly
+      if (inst.bookingId) {
+        try {
+          const bookingResult = await db.select().from(bookings).where(eq(bookings.id, inst.bookingId)).limit(1);
+          if (bookingResult && bookingResult.length > 0 && bookingResult[0].customWorkOrderId) {
+            const wo = await storage.getWorkOrderByCustomId(bookingResult[0].customWorkOrderId);
+            if (wo && wo.customWorkOrderId) {
+              // Get all installments for this work order
+              const allBookings = await db.select().from(bookings).where(eq(bookings.customWorkOrderId, wo.customWorkOrderId));
+              let allInstallments = [];
+              for (const booking of allBookings) {
+                const installments = await storage.getInstallmentsByBooking(booking.id);
+                allInstallments.push(...installments);
+              }
+              
+              // Check if all installments are paid
+              const allPaid = allInstallments.length > 0 && allInstallments.every(inst => inst.status === "completed");
+              
+              if (allPaid) {
+                // All installments paid - update work order to "paid"
+                await storage.updateWorkOrder(wo.id, { status: "paid" } as any);
+              }
+            }
+          }
+        } catch (woError: any) {
+          // Don't fail payment if work order update fails
+        }
+      }
+      
+      const updatedInstallment = { ...inst, status: "completed" as any, paidAt: new Date() };
+      console.log(`[POST /api/installments/:id/pay] Sending success response`);
+      res.json({ success: true, installment: updatedInstallment });
+    } catch (error: any) {
+      console.error(`[POST /api/installments/:id/pay] Error:`, error);
+      if (!res.headersSent) {
+        res.status(400).json({ error: error.message || "Failed to mark installment as paid" });
+      }
     }
   });
 
@@ -1475,7 +1751,7 @@ export function registerRoutes(app: Express) {
           const key = slot.mediaType === "website" ? `website:${slot.pageType}` : slot.mediaType;
           sectionKeys.push(key);
           const unit = 0;
-          return { ...it, slotId: it.slotId, customSlotId: slot.slotId, unitPrice: unit, subtotal: unit };
+          return { ...it, slotId: it.slotId, customSlotId: slot.slotId, mediaType: slot.mediaType, unitPrice: unit, subtotal: unit };
         })
       );
 
@@ -1541,223 +1817,308 @@ export function registerRoutes(app: Express) {
       // Get payment mode from request body (default to "full")
       const { paymentMode = "full" } = req.body as { paymentMode?: "full" | "installment" };
       
-      // Prepare items for work order creation
-      const workOrderItems = [
-        ...enriched.map((it) => ({
-          customSlotId: it.customSlotId,
-          addonType: null as any,
-        })),
-        ...addonItems.map((a) => ({
-          customSlotId: null as any,
-          addonType: a.addonType,
-        })),
-      ];
+      // Helper function to determine team based on media type
+      const getTeamForMediaType = (mediaType: string): "it" | "material" => {
+        // IT Team: website, mobile, email, whatsapp
+        // Material Team: magazine
+        if (mediaType === "magazine") {
+          return "material";
+        }
+        return "it";
+      };
 
-      const wo = await storage.createWorkOrder({
-        clientId,
-        businessSchoolName: finalBusinessSchoolName || undefined,
-        contactName: finalContactName || undefined,
-        status: "draft",
-        paymentMode: paymentMode as any,
-        totalAmount: String(totalAmount),
-        createdById: createdById as any,
-        createdByName: creatorName as any,
-        createdOnDate: createdOnDate as any,
-        createdOnTime: createdOnTime as any,
-      }, workOrderItems);
+      // Group items by team
+      const itTeamItems: typeof enriched = [];
+      const materialTeamItems: typeof enriched = [];
+      const itTeamAddons: typeof addonItems = [];
+      // Note: addons (email, whatsapp) always go to IT team
 
-      await storage.addWorkOrderItems(
-        [
-          ...enriched.map((it) => ({
-          customWorkOrderId: wo.customWorkOrderId!,
-          customSlotId: it.customSlotId,
-          startDate: it.startDate,
-          endDate: it.endDate,
-          unitPrice: String(it.unitPrice),
-          subtotal: String(it.subtotal),
+      for (const item of enriched) {
+        // Use stored mediaType from enriched item to avoid redundant slot fetch
+        const mediaType = (item as any).mediaType;
+        if (!mediaType) continue;
+        const team = getTeamForMediaType(mediaType);
+        if (team === "it") {
+          itTeamItems.push(item);
+        } else {
+          materialTeamItems.push(item);
+        }
+      }
+
+      // Addons (email, whatsapp) always go to IT team
+      itTeamAddons.push(...addonItems);
+
+      // Create work orders for each team
+      const createdWorkOrders: Array<{ workOrder: any; items: any[] }> = [];
+
+      // Create IT Team work order if there are IT items
+      if (itTeamItems.length > 0 || itTeamAddons.length > 0) {
+        const itTotalAmount = [...itTeamItems, ...itTeamAddons].reduce((sum, it) => sum + (it.subtotal as number), 0);
+        const itWorkOrderItems = [
+          ...itTeamItems.map((it) => ({
+            customSlotId: it.customSlotId,
+            addonType: null as any,
           })),
-          ...addonItems.map((a) => ({
-            customWorkOrderId: wo.customWorkOrderId!,
+          ...itTeamAddons.map((a) => ({
             customSlotId: null as any,
             addonType: a.addonType,
-            startDate: a.startDate,
-            endDate: a.endDate,
-            unitPrice: String(a.unitPrice),
-            subtotal: String(a.subtotal),
           })),
-        ]
-      );
+        ];
 
-      // Create bookings for each slot item in the work order
+        const wo = await storage.createWorkOrder({
+          clientId,
+          businessSchoolName: finalBusinessSchoolName || undefined,
+          contactName: finalContactName || undefined,
+          status: "draft",
+          paymentMode: paymentMode as any,
+          totalAmount: String(itTotalAmount),
+          createdById: createdById as any,
+          createdByName: creatorName as any,
+          createdOnDate: createdOnDate as any,
+          createdOnTime: createdOnTime as any,
+        }, itWorkOrderItems);
+
+        await storage.addWorkOrderItems(
+          [
+            ...itTeamItems.map((it) => ({
+              customWorkOrderId: wo.customWorkOrderId!,
+              customSlotId: it.customSlotId,
+              startDate: it.startDate,
+              endDate: it.endDate,
+              unitPrice: String(it.unitPrice),
+              subtotal: String(it.subtotal),
+            })),
+            ...itTeamAddons.map((a) => ({
+              customWorkOrderId: wo.customWorkOrderId!,
+              customSlotId: null as any,
+              addonType: a.addonType,
+              startDate: a.startDate,
+              endDate: a.endDate,
+              unitPrice: String(a.unitPrice),
+              subtotal: String(a.subtotal),
+            })),
+          ]
+        );
+
+        const workOrder = await storage.getWorkOrder(wo.id);
+        const itemsOut = await storage.getWorkOrderItems(wo.id);
+        createdWorkOrders.push({ workOrder, items: itemsOut });
+      }
+
+      // Create Material Team work order if there are material items
+      if (materialTeamItems.length > 0) {
+        const materialTotalAmount = materialTeamItems.reduce((sum, it) => sum + (it.subtotal as number), 0);
+        const materialWorkOrderItems = materialTeamItems.map((it) => ({
+          customSlotId: it.customSlotId,
+          addonType: null as any,
+        }));
+
+        const wo = await storage.createWorkOrder({
+          clientId,
+          businessSchoolName: finalBusinessSchoolName || undefined,
+          contactName: finalContactName || undefined,
+          status: "draft",
+          paymentMode: paymentMode as any,
+          totalAmount: String(materialTotalAmount),
+          createdById: createdById as any,
+          createdByName: creatorName as any,
+          createdOnDate: createdOnDate as any,
+          createdOnTime: createdOnTime as any,
+        }, materialWorkOrderItems);
+
+        await storage.addWorkOrderItems(
+          materialTeamItems.map((it) => ({
+            customWorkOrderId: wo.customWorkOrderId!,
+            customSlotId: it.customSlotId,
+            startDate: it.startDate,
+            endDate: it.endDate,
+            unitPrice: String(it.unitPrice),
+            subtotal: String(it.subtotal),
+          }))
+        );
+
+        const workOrder = await storage.getWorkOrder(wo.id);
+        const itemsOut = await storage.getWorkOrderItems(wo.id);
+        createdWorkOrders.push({ workOrder, items: itemsOut });
+      }
+
+      // Create bookings for each slot item in all work orders
       console.log("[POST /api/work-orders] Creating bookings from work order items...");
-      for (const item of enriched) {
-        if (item.slotId) {
-          try {
-            const slot = await storage.getSlot(item.slotId);
-            if (slot) {
-              // Check for existing bookings to avoid conflicts
-              const clientBookings = await storage.getBookingsByClient(wo.clientId);
-              const blockingStatuses = new Set([
-                "pending_manager",
-                "pending_vp",
-                "pending_pv",
-                "pending_payment",
-                "pending_deployment",
-                "approved",
-                "active",
-                "paused",
-              ]);
-              const rangeStart = new Date(item.startDate as any);
-              const rangeEnd = new Date(item.endDate as any);
-              
-              const incomingKey = slot.mediaType === "website" ? `website:${slot.pageType}` : slot.mediaType;
-              let hasConflict = false;
-              
-              for (const b of clientBookings) {
-                if (!blockingStatuses.has(b.status as any)) continue;
-                if (b.customWorkOrderId === wo.customWorkOrderId) continue; // Skip bookings from same work order
-                const bStart = new Date(b.startDate as any);
-                const bEnd = new Date(b.endDate as any);
-                if (!(bStart <= rangeEnd && bEnd >= rangeStart)) continue;
-                // Use customSlotId to look up slot
-                const bSlot = b.customSlotId ? await storage.getSlotByCustomId(b.customSlotId) : null;
-                if (!bSlot) continue;
-                const bKey = bSlot.mediaType === "website" ? `website:${bSlot.pageType}` : bSlot.mediaType;
-                if (bKey === incomingKey) {
-                  hasConflict = true;
-                  console.warn(`[POST /api/work-orders] Skipping booking for slot ${item.customSlotId} - conflict with existing booking ${b.id}`);
-                  break;
-                }
-              }
-              
-              if (hasConflict) {
-                continue; // Skip this booking
-              }
-              
-              // Use slot pricing if unitPrice is 0 (work order pricing not set yet)
-              const bookingAmount = item.unitPrice > 0 ? String(item.unitPrice) : String(slot.pricing);
-              
-              console.log(`[POST /api/work-orders] Creating booking for slot ${item.customSlotId}, work order ${wo.id}`);
-              const booking = await storage.createBooking({
-                clientId: wo.clientId,
-                customSlotId: item.customSlotId,
-                customWorkOrderId: wo.customWorkOrderId || undefined,
-                startDate: item.startDate as any,
-                endDate: item.endDate as any,
-                totalAmount: bookingAmount,
-              });
-              
-              // Create approval workflow entry
-              try {
-                await storage.createApproval({
-                  bookingId: booking.id,
-                  role: "manager",
-                  status: "pending",
-                  approverId: null,
-                });
-                console.log(`[POST /api/work-orders] Approval entry created for booking ${booking.id}`);
-              } catch (approvalError) {
-                console.error(`[POST /api/work-orders] Error creating approval for booking ${booking.id}:`, approvalError);
-              }
-              
-              // Create installments if work order payment mode is installment
-              if (wo.paymentMode === "installment") {
-                try {
-                  console.log(`[POST /api/work-orders] Work order ${wo.id} has installment payment mode, creating installments for booking ${booking.id}`);
-                  const totalAmount = Number(bookingAmount);
-                  const startDate = new Date(item.startDate as any);
-                  
-                  if (isNaN(totalAmount) || totalAmount <= 0) {
-                    console.error(`[POST /api/work-orders] Invalid booking amount for installment creation: ${bookingAmount}`);
-                  } else {
-                    // Create 2 installments: 50% advance, 50% before campaign start
-                    const advanceAmount = totalAmount * 0.5;
-                    const balanceAmount = totalAmount * 0.5;
-                    
-                    // First installment: 50% advance (due 7 days from now)
-                    const advanceDueDate = new Date();
-                    advanceDueDate.setDate(advanceDueDate.getDate() + 7);
-                    
-                    // Second installment: 50% before campaign start (due 7 days before start date)
-                    const balanceDueDate = new Date(startDate);
-                    balanceDueDate.setDate(balanceDueDate.getDate() - 7);
-                    
-                    console.log(`[POST /api/work-orders] Creating installment 1: amount=${advanceAmount}, dueDate=${advanceDueDate.toISOString().split('T')[0]}`);
-                    const installment1 = await storage.createInstallment({
-                      bookingId: booking.id,
-                      amount: String(advanceAmount),
-                      dueDate: advanceDueDate.toISOString().split('T')[0] as any,
-                      status: "pending" as any,
-                    });
-                    console.log(`[POST /api/work-orders] Installment 1 created with ID: ${installment1.id}`);
-                    
-                    console.log(`[POST /api/work-orders] Creating installment 2: amount=${balanceAmount}, dueDate=${balanceDueDate.toISOString().split('T')[0]}`);
-                    const installment2 = await storage.createInstallment({
-                      bookingId: booking.id,
-                      amount: String(balanceAmount),
-                      dueDate: balanceDueDate.toISOString().split('T')[0] as any,
-                      status: "pending" as any,
-                    });
-                    console.log(`[POST /api/work-orders] Installment 2 created with ID: ${installment2.id}`);
-                    
-                    console.log(`[POST /api/work-orders] Successfully created 2 installments for booking ${booking.id} (work order ${wo.id})`);
+      for (const { workOrder } of createdWorkOrders) {
+        const workOrderItems = await storage.getWorkOrderItems(workOrder.id);
+        for (const woItem of workOrderItems) {
+          if (woItem.customSlotId) {
+            try {
+              const slot = await storage.getSlotByCustomId(woItem.customSlotId);
+              if (slot) {
+                // Find the original enriched item to get dates
+                const enrichedItem = enriched.find(e => e.customSlotId === woItem.customSlotId);
+                if (!enrichedItem) continue;
+
+                // Check for existing bookings to avoid conflicts
+                const clientBookings = await storage.getBookingsByClient(workOrder.clientId);
+                const blockingStatuses = new Set([
+                  "pending_manager",
+                  "pending_vp",
+                  "pending_pv",
+                  "pending_payment",
+                  "pending_deployment",
+                  "approved",
+                  "active",
+                  "paused",
+                ]);
+                const rangeStart = new Date(enrichedItem.startDate as any);
+                const rangeEnd = new Date(enrichedItem.endDate as any);
+                
+                const incomingKey = slot.mediaType === "website" ? `website:${slot.pageType}` : slot.mediaType;
+                let hasConflict = false;
+                
+                for (const b of clientBookings) {
+                  if (!blockingStatuses.has(b.status as any)) continue;
+                  if (b.customWorkOrderId === workOrder.customWorkOrderId) continue; // Skip bookings from same work order
+                  const bStart = new Date(b.startDate as any);
+                  const bEnd = new Date(b.endDate as any);
+                  if (!(bStart <= rangeEnd && bEnd >= rangeStart)) continue;
+                  // Use customSlotId to look up slot
+                  const bSlot = b.customSlotId ? await storage.getSlotByCustomId(b.customSlotId) : null;
+                  if (!bSlot) continue;
+                  const bKey = bSlot.mediaType === "website" ? `website:${bSlot.pageType}` : bSlot.mediaType;
+                  if (bKey === incomingKey) {
+                    hasConflict = true;
+                    console.warn(`[POST /api/work-orders] Skipping booking for slot ${enrichedItem.customSlotId} - conflict with existing booking ${b.id}`);
+                    break;
                   }
-                } catch (installmentError: any) {
-                  console.error(`[POST /api/work-orders] Error creating installments for booking ${booking.id}:`, installmentError);
-                  console.error(`[POST /api/work-orders] Error stack:`, installmentError.stack);
-                  // Don't fail the booking creation if installments fail
                 }
-              } else {
-                console.log(`[POST /api/work-orders] Work order ${wo.id} payment mode is "${wo.paymentMode}", skipping installment creation`);
+                
+                if (hasConflict) {
+                  continue; // Skip this booking
+                }
+                
+                // Use slot pricing if unitPrice is 0 (work order pricing not set yet)
+                const bookingAmount = Number(woItem.unitPrice) > 0 ? String(woItem.unitPrice) : String(slot.pricing);
+                
+                console.log(`[POST /api/work-orders] Creating booking for slot ${enrichedItem.customSlotId}, work order ${workOrder.id}`);
+                const booking = await storage.createBooking({
+                  clientId: workOrder.clientId,
+                  customSlotId: enrichedItem.customSlotId,
+                  customWorkOrderId: workOrder.customWorkOrderId || undefined,
+                  startDate: enrichedItem.startDate as any,
+                  endDate: enrichedItem.endDate as any,
+                  totalAmount: bookingAmount,
+                });
+                
+                // Create approval workflow entry
+                try {
+                  await storage.createApproval({
+                    bookingId: booking.id,
+                    role: "manager",
+                    status: "pending",
+                    approverId: null,
+                  });
+                  console.log(`[POST /api/work-orders] Approval entry created for booking ${booking.id}`);
+                } catch (approvalError) {
+                  console.error(`[POST /api/work-orders] Error creating approval for booking ${booking.id}:`, approvalError);
+                }
+                
+                // Create installments if work order payment mode is installment
+                if (workOrder.paymentMode === "installment") {
+                  try {
+                    console.log(`[POST /api/work-orders] Work order ${workOrder.id} has installment payment mode, creating installments for booking ${booking.id}`);
+                    const totalAmount = Number(bookingAmount);
+                    const startDate = new Date(enrichedItem.startDate as any);
+                    
+                    if (isNaN(totalAmount) || totalAmount <= 0) {
+                      console.error(`[POST /api/work-orders] Invalid booking amount for installment creation: ${bookingAmount}`);
+                    } else {
+                      // Create 2 installments: 50% advance, 50% before campaign start
+                      const advanceAmount = totalAmount * 0.5;
+                      const balanceAmount = totalAmount * 0.5;
+                      
+                      // First installment: 50% advance (due 7 days from now)
+                      const advanceDueDate = new Date();
+                      advanceDueDate.setDate(advanceDueDate.getDate() + 7);
+                      
+                      // Second installment: 50% before campaign start (due 7 days before start date)
+                      const balanceDueDate = new Date(startDate);
+                      balanceDueDate.setDate(balanceDueDate.getDate() - 7);
+                      
+                      console.log(`[POST /api/work-orders] Creating installment 1: amount=${advanceAmount}, dueDate=${advanceDueDate.toISOString().split('T')[0]}`);
+                      const installment1 = await storage.createInstallment({
+                        bookingId: booking.id,
+                        amount: String(advanceAmount),
+                        dueDate: advanceDueDate.toISOString().split('T')[0] as any,
+                        status: "pending" as any,
+                      });
+                      console.log(`[POST /api/work-orders] Installment 1 created with ID: ${installment1.id}`);
+                      
+                      console.log(`[POST /api/work-orders] Creating installment 2: amount=${balanceAmount}, dueDate=${balanceDueDate.toISOString().split('T')[0]}`);
+                      const installment2 = await storage.createInstallment({
+                        bookingId: booking.id,
+                        amount: String(balanceAmount),
+                        dueDate: balanceDueDate.toISOString().split('T')[0] as any,
+                        status: "pending" as any,
+                      });
+                      console.log(`[POST /api/work-orders] Installment 2 created with ID: ${installment2.id}`);
+                      
+                      console.log(`[POST /api/work-orders] Successfully created 2 installments for booking ${booking.id} (work order ${workOrder.id})`);
+                    }
+                  } catch (installmentError: any) {
+                    console.error(`[POST /api/work-orders] Error creating installments for booking ${booking.id}:`, installmentError);
+                    console.error(`[POST /api/work-orders] Error stack:`, installmentError.stack);
+                    // Don't fail the booking creation if installments fail
+                  }
+                } else {
+                  console.log(`[POST /api/work-orders] Work order ${workOrder.id} payment mode is "${workOrder.paymentMode}", skipping installment creation`);
+                }
+                
+                console.log(`[POST /api/work-orders] Booking ${booking.id} created successfully`);
               }
-              
-              console.log(`[POST /api/work-orders] Booking ${booking.id} created successfully`);
+            } catch (bookingError: any) {
+              console.error(`[POST /api/work-orders] Error creating booking for slot ${woItem.customSlotId || 'unknown'}:`, bookingError);
+              // Continue with other items even if one fails
             }
-          } catch (bookingError: any) {
-            console.error(`[POST /api/work-orders] Error creating booking for slot ${item.customSlotId || 'unknown'}:`, bookingError);
-            // Continue with other items even if one fails
           }
         }
       }
 
-      const workOrder = await storage.getWorkOrder(wo.id);
-      const itemsOut = await storage.getWorkOrderItems(wo.id);
-
-      // Notifications: inform client and all managers
+      // Notifications: inform client and all managers for all created work orders
       try {
         const [client] = await db.select().from(users).where(eq(users.id, clientId));
         if (client) {
-          // Notify client: request submitted
-          await notificationService.createNotification({
-            userId: client.id,
-            type: "work_order_created",
-            message: `Your request (Work Order ${wo.customWorkOrderId || `#${wo.id}`}) has been submitted and awaits manager quote.`,
-          });
-
-          // Notify managers: new request with email
-          const managers = await db.select().from(users).where(eq(users.role, "manager"));
-          const reviewUrl = `${process.env.APP_URL || 'http://localhost:5173'}/work-orders/${wo.customWorkOrderId || wo.id}`;
-          for (const m of managers) {
+          for (const { workOrder } of createdWorkOrders) {
+            // Notify client: request submitted
             await notificationService.createNotification({
-              userId: m.id,
-              type: "approval_required",
-              message: `New Work Order ${wo.customWorkOrderId || `#${wo.id}`} from ${client.name} requires a quote.`,
+              userId: client.id,
+              type: "work_order_created",
+              message: `Your request (Work Order ${workOrder.customWorkOrderId || `#${workOrder.id}`}) has been submitted and awaits manager quote.`,
             });
-            // Send email to manager
-            if (m.email) {
-              await emailService.sendWorkOrderToManagerEmail(
-                m.email,
-                m.name || "Manager",
-                wo.customWorkOrderId || `#${wo.id}`,
-                client.name,
-                reviewUrl
-              );
+
+            // Notify managers: new request with email
+            const managers = await db.select().from(users).where(eq(users.role, "manager"));
+            const reviewUrl = `${process.env.APP_URL || 'http://localhost:5173'}/work-orders/${workOrder.customWorkOrderId || workOrder.id}`;
+            for (const m of managers) {
+              await notificationService.createNotification({
+                userId: m.id,
+                type: "approval_required",
+                message: `New Work Order ${workOrder.customWorkOrderId || `#${workOrder.id}`} from ${client.name} requires a quote.`,
+              });
+              // Send email to manager
+              if (m.email) {
+                await emailService.sendWorkOrderToManagerEmail(
+                  m.email,
+                  m.name || "Manager",
+                  workOrder.customWorkOrderId || `#${workOrder.id}`,
+                  client.name,
+                  reviewUrl
+                );
+              }
             }
           }
         }
       } catch {}
 
-      res.json({ workOrder, items: itemsOut });
+      // Return all created work orders
+      res.json({ workOrders: createdWorkOrders.map(wo => wo.workOrder), allItems: createdWorkOrders.flatMap(wo => wo.items) });
     } catch (error: any) {
       res.status(400).json({ error: error.message });
     }
@@ -2857,7 +3218,12 @@ export function registerRoutes(app: Express) {
       // Get processed by user
       let deployerUser = null;
       if (processedById) {
-        deployerUser = await storage.getUser(processedById);
+        // Ensure processedById is a number (handle string IDs)
+        const userId = typeof processedById === 'string' ? parseInt(processedById, 10) : Number(processedById);
+        if (!Number.isFinite(userId) || userId <= 0) {
+          return res.status(400).json({ error: "Invalid user ID" });
+        }
+        deployerUser = await storage.getUser(userId);
         if (!deployerUser) {
           return res.status(404).json({ error: "User not found" });
         }
@@ -3055,7 +3421,7 @@ export function registerRoutes(app: Express) {
   // Release Orders
   app.get("/api/release-orders", async (req, res) => {
     try {
-      const { status, rejectedById } = req.query as { status?: string; rejectedById?: string };
+      const { status, rejectedById, approvedByVpId } = req.query as { status?: string; rejectedById?: string; approvedByVpId?: string };
       let ros = await storage.getReleaseOrders();
       if (status) {
         ros = ros.filter((r: any) => String(r.status) === status);
@@ -3063,6 +3429,31 @@ export function registerRoutes(app: Express) {
       if (rejectedById) {
         const rejectedByIdNum = parseInt(rejectedById);
         ros = ros.filter((r: any) => r.rejectedById === rejectedByIdNum && r.rejectionReason);
+      }
+      if (approvedByVpId) {
+        // Filter by VP who approved: check activity logs for VP approvals
+        const vpIdNum = parseInt(approvedByVpId);
+        const allLogs = await db.select().from(activityLogs)
+          .where(and(
+            eq(activityLogs.actorId, vpIdNum),
+            eq(activityLogs.actorRole, "vp"),
+            eq(activityLogs.entityType, "release_order"),
+            eq(activityLogs.action, "release_order_stage_update")
+          ));
+        // Get release order IDs that were approved by this VP (status changed from pending_vp_review to pending_pv_review)
+        const approvedRoIds = new Set(
+          allLogs
+            .filter((log: any) => {
+              try {
+                const metadata = JSON.parse(log.metadata || "{}");
+                return metadata.previousStatus === "pending_vp_review" && metadata.nextStatus === "pending_pv_review";
+              } catch {
+                return false;
+              }
+            })
+            .map((log: any) => log.entityId)
+        );
+        ros = ros.filter((r: any) => approvedRoIds.has(r.id));
       }
       const result = await Promise.all(
         ros.map(async (ro: any) => {
@@ -3208,6 +3599,36 @@ export function registerRoutes(app: Express) {
       });
       
       await db.update(invoices).set({ status: "completed" as any }).where(eq(invoices.id, id));
+      
+      // Update corresponding installment status if invoice has dueDate (installment invoice)
+      if (inv.dueDate && inv.customWorkOrderId) {
+        try {
+          // Find matching installments by amount and due date
+          const wo = await storage.getWorkOrderByCustomId(inv.customWorkOrderId);
+          if (wo && wo.customWorkOrderId) {
+            const allBookings = await db.select().from(bookings).where(eq(bookings.customWorkOrderId, wo.customWorkOrderId));
+            for (const booking of allBookings) {
+              const bookingInstallments = await storage.getInstallmentsByBooking(booking.id);
+              // Find installment with matching amount and due date
+              const matchingInstallment = bookingInstallments.find(
+                inst => String(inst.amount) === String(inv.amount) && String(inst.dueDate) === String(inv.dueDate)
+              );
+              if (matchingInstallment && matchingInstallment.status !== "completed") {
+                await db.update(installments)
+                  .set({ 
+                    status: "completed" as any,
+                    paidAt: new Date()
+                  })
+                  .where(eq(installments.id, matchingInstallment.id));
+                console.log(`[POST /api/invoices/${id}/pay] Updated installment ${matchingInstallment.id} status to completed`);
+              }
+            }
+          }
+        } catch (instError: any) {
+          console.error(`[POST /api/invoices/${id}/pay] Error updating installment status:`, instError);
+          // Don't fail payment if installment update fails
+        }
+      }
       
       // Create payment record(s) in payments table
       if (inv.bookingId) {
@@ -3714,7 +4135,7 @@ export function registerRoutes(app: Express) {
     }
   });
 
-  // Configure installment plan at Work Order scope -> creates multiple invoices with due dates
+  // Configure installment plan at Work Order scope -> creates multiple invoices with due dates AND installments table entries
   app.post("/api/work-orders/:id/installments", async (req, res) => {
     try {
       const idParam = req.params.id;
@@ -3725,6 +4146,28 @@ export function registerRoutes(app: Express) {
       if (!Array.isArray(schedule) || schedule.length === 0) {
         return res.status(400).json({ error: "Installment schedule is required" });
       }
+      
+      // Get bookings for this work order
+      let allBookings = wo.customWorkOrderId 
+        ? await db.select().from(bookings).where(eq(bookings.customWorkOrderId, wo.customWorkOrderId))
+        : [];
+      
+      // If no bookings exist yet, create a placeholder booking for installments
+      // This allows installments to be stored even before the work order is fully processed
+      if (allBookings.length === 0 && wo.clientId) {
+        const placeholderBooking = await storage.createBooking({
+          clientId: wo.clientId,
+          customWorkOrderId: wo.customWorkOrderId || undefined,
+          customSlotId: null as any,
+          startDate: new Date().toISOString().split('T')[0] as any,
+          endDate: new Date().toISOString().split('T')[0] as any,
+          status: "pending_manager" as any,
+          totalAmount: String(Number(wo.totalAmount) || 0),
+          paymentType: wo.paymentMode as any,
+        } as any);
+        allBookings = [placeholderBooking];
+      }
+      
       // Remove existing pending invoices (if any) for this WO to avoid duplicates
       const existing = wo?.customWorkOrderId 
         ? await db.select().from(invoices).where(eq(invoices.customWorkOrderId, wo.customWorkOrderId))
@@ -3734,9 +4177,20 @@ export function registerRoutes(app: Express) {
           await db.delete(invoices).where(eq(invoices.id, inv.id));
         }
       }
-      // Create invoices for each installment
+      
+      // Remove existing installments for bookings in this work order
+      for (const booking of allBookings) {
+        const existingInstallments = await storage.getInstallmentsByBooking(booking.id);
+        for (const inst of existingInstallments) {
+          await db.delete(installments).where(eq(installments.id, inst.id));
+        }
+      }
+      
+      // Create invoices AND installments for each installment in the schedule
+      const createdInstallments = [];
       for (const part of schedule) {
-        await storage.createInvoice({
+        // Create invoice
+        const invoice = await storage.createInvoice({
           customWorkOrderId: wo.customWorkOrderId || undefined,
           amount: String(Number(part.amount) || 0),
           status: "pending" as any,
@@ -3745,7 +4199,29 @@ export function registerRoutes(app: Express) {
           invoiceType: "tax_invoice" as any,
           dueDate: part.dueDate as any,
         } as any);
+        console.log(`[POST /api/work-orders/:id/installments] Created invoice ${invoice.id} for amount ${part.amount}, due ${part.dueDate}`);
+        
+        // Create installment entry in installments table for each booking
+        for (const booking of allBookings) {
+          try {
+            const installment = await storage.createInstallment({
+              bookingId: booking.id,
+              amount: String(Number(part.amount) || 0),
+              dueDate: part.dueDate as any,
+              status: "pending" as any,
+            } as any);
+            createdInstallments.push(installment);
+            console.log(`[POST /api/work-orders/:id/installments] Created installment ${installment.id} for booking ${booking.id}, amount ${part.amount}, due ${part.dueDate}`);
+          } catch (err: any) {
+            console.error(`[POST /api/work-orders/:id/installments] Error creating installment for booking ${booking.id}:`, err);
+            throw new Error(`Failed to create installment: ${err.message}`);
+          }
+        }
       }
+      
+      console.log(`[POST /api/work-orders/:id/installments] Successfully created ${createdInstallments.length} installments for work order ${wo.customWorkOrderId || wo.id}`);
+      
+      // Return the created invoices
       const rows = wo?.customWorkOrderId 
         ? await db.select().from(invoices).where(eq(invoices.customWorkOrderId, wo.customWorkOrderId))
         : [];
@@ -3833,6 +4309,40 @@ export function registerRoutes(app: Express) {
       res.json(user);
     } catch (error: any) {
       res.status(400).json({ error: error.message });
+    }
+  });
+
+  app.delete("/api/clients/:id", async (req, res) => {
+    try {
+      const userId = parseInt(req.params.id);
+      console.log("DELETE /api/clients/:id called with userId:", userId);
+      
+      if (isNaN(userId)) {
+        return res.status(400).json({ error: "Invalid client ID" });
+      }
+      
+      // Check if user exists and is a client
+      const [user] = await db.select().from(users).where(eq(users.id, userId));
+      if (!user) {
+        return res.status(404).json({ error: "Client not found" });
+      }
+      if (user.role !== "client") {
+        return res.status(400).json({ error: "User is not a client" });
+      }
+      
+      // Delete the user
+      await db.delete(users).where(eq(users.id, userId));
+      console.log("Client deleted successfully:", userId);
+      res.json({ success: true, message: "Client deleted successfully" });
+    } catch (error: any) {
+      // Handle foreign key constraint errors
+      if (error.code === "23503" || error.message?.includes("foreign key")) {
+        return res.status(400).json({ 
+          error: "Cannot delete client. The client has associated records (work orders, bookings, etc.). Please remove these records first." 
+        });
+      }
+      console.error("Error deleting client:", error);
+      res.status(500).json({ error: error.message || "Failed to delete client" });
     }
   });
 
@@ -4381,6 +4891,206 @@ export function registerRoutes(app: Express) {
 
       res.json(deploymentLogs);
     } catch (error: any) {
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Auto-expiry endpoint: Expire bookings, banners, and deployments when endDate passes
+  // This should be called periodically (e.g., via cron job or scheduled task)
+  app.post("/api/slots/auto-expire", async (req, res) => {
+    try {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0); // Reset to start of day for comparison
+      const todayStr = today.toISOString().split('T')[0];
+
+      // Find all work order items that have expired (endDate < today)
+      const expiredWorkOrderItems = await db
+        .select()
+        .from(workOrderItems)
+        .where(lt(workOrderItems.endDate, todayStr));
+
+      const expiredCount = {
+        bookings: 0,
+        banners: 0,
+        deployments: 0,
+        slots: 0,
+      };
+
+      // Process each expired work order item
+      for (const item of expiredWorkOrderItems) {
+        // Get the work order
+        const wo = await db
+          .select()
+          .from(workOrders)
+          .where(eq(workOrders.customWorkOrderId, item.customWorkOrderId))
+          .limit(1);
+
+        if (wo.length === 0) continue;
+
+        const workOrder = wo[0];
+
+        // Find bookings related to this work order (by customWorkOrderId)
+        const relatedBookings = await db
+          .select()
+          .from(bookings)
+          .where(eq(bookings.customWorkOrderId, item.customWorkOrderId));
+
+        // Update bookings to expired status
+        for (const booking of relatedBookings) {
+          if (booking.status !== "expired" && booking.status !== "rejected") {
+            await db
+              .update(bookings)
+              .set({ 
+                status: "expired",
+                updatedAt: new Date()
+              })
+              .where(eq(bookings.id, booking.id));
+            expiredCount.bookings++;
+          }
+        }
+
+        // Find banners related to these bookings
+        for (const booking of relatedBookings) {
+          const relatedBanners = await db
+            .select()
+            .from(banners)
+            .where(eq(banners.bookingId, booking.id));
+
+          // Update banners to expired status
+          for (const banner of relatedBanners) {
+            if (banner.status !== "expired") {
+              await db
+                .update(banners)
+                .set({ status: "expired" })
+                .where(eq(banners.id, banner.id));
+              expiredCount.banners++;
+            }
+          }
+        }
+
+        // Find deployments related to this work order item
+        const relatedDeployments = await db
+          .select()
+          .from(deployments)
+          .where(eq(deployments.workOrderItemId, item.id));
+
+        // Update deployments to expired status
+        for (const deployment of relatedDeployments) {
+          if (deployment.status !== "expired") {
+            await db
+              .update(deployments)
+              .set({ 
+                status: "expired",
+                removedAt: new Date()
+              })
+              .where(eq(deployments.id, deployment.id));
+            expiredCount.deployments++;
+          }
+        }
+
+        // Make slots available again if they're not blocked
+        if (item.customSlotId) {
+          const slot = await db
+            .select()
+            .from(slots)
+            .where(eq(slots.slotId, item.customSlotId))
+            .limit(1);
+
+          if (slot.length > 0 && !slot[0].isBlocked && slot[0].status !== "available") {
+            // Check if there are any other active bookings for this slot
+            const otherItems = await db
+              .select()
+              .from(workOrderItems)
+              .where(
+                and(
+                  eq(workOrderItems.customSlotId, item.customSlotId),
+                  gte(workOrderItems.endDate, todayStr)
+                )
+              );
+
+            // Only make available if no other active bookings exist
+            if (otherItems.length === 0) {
+              await db
+                .update(slots)
+                .set({ status: "available" })
+                .where(eq(slots.id, slot[0].id));
+              expiredCount.slots++;
+            }
+          }
+        }
+      }
+
+      res.json({
+        success: true,
+        message: "Auto-expiry completed",
+        expired: expiredCount,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error: any) {
+      console.error("Auto-expiry error:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Backup banner replacement: Replace expired banners with backup/default banner
+  app.post("/api/banners/replace-expired", async (req, res) => {
+    try {
+      const { defaultBannerUrl } = req.body; // Optional default banner URL
+      
+      if (!defaultBannerUrl) {
+        return res.status(400).json({ error: "defaultBannerUrl is required for backup replacement" });
+      }
+
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const todayStr = today.toISOString().split('T')[0];
+
+      // Find expired deployments
+      const expiredDeployments = await db
+        .select()
+        .from(deployments)
+        .where(eq(deployments.status, "expired"));
+
+      let replacedCount = 0;
+
+      for (const deployment of expiredDeployments) {
+        // Get the work order item to check if it's truly expired
+        const item = await db
+          .select()
+          .from(workOrderItems)
+          .where(eq(workOrderItems.id, deployment.workOrderItemId))
+          .limit(1);
+
+        if (item.length === 0) continue;
+
+        const workOrderItem = item[0];
+        const itemEndDate = new Date(workOrderItem.endDate as any);
+        itemEndDate.setHours(0, 0, 0, 0);
+
+        // Only replace if the work order item has expired
+        if (itemEndDate < today) {
+          // Update deployment with backup banner
+          await db
+            .update(deployments)
+            .set({
+              bannerUrl: defaultBannerUrl,
+              status: "deployed", // Reactivate with backup banner
+              deployedAt: new Date(),
+            })
+            .where(eq(deployments.id, deployment.id));
+
+          replacedCount++;
+        }
+      }
+
+      res.json({
+        success: true,
+        message: "Backup banner replacement completed",
+        replaced: replacedCount,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (error: any) {
+      console.error("Backup banner replacement error:", error);
       res.status(500).json({ error: error.message });
     }
   });

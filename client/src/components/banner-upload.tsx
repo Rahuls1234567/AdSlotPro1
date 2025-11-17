@@ -210,6 +210,35 @@ export function BannerUpload({ bookingId, uploadedById }: BannerUploadProps) {
               )}
             </div>
 
+            {/* Supported formats and file size info */}
+            <div className="rounded-md border bg-muted/30 p-3 space-y-2">
+              <div className="text-xs font-medium text-foreground">Supported formats:</div>
+              <div className="text-xs text-muted-foreground">
+                JPG, PNG, GIF, WebP
+              </div>
+              <div className="text-xs font-medium text-foreground mt-2">Maximum file size:</div>
+              <div className="text-xs text-muted-foreground">
+                10 MB
+              </div>
+            </div>
+
+            {selectedFile && (
+              <div className="rounded-md border p-3 space-y-1">
+                <div className="text-xs font-medium text-foreground">Selected file:</div>
+                <div className="text-xs text-muted-foreground">
+                  {selectedFile.name}
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  Size: {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB
+                </div>
+                {selectedFile.size > 10 * 1024 * 1024 && (
+                  <div className="text-xs text-red-600 font-medium mt-1">
+                    File size exceeds 10 MB limit
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="space-y-2">
               <Label htmlFor="comments">Comments (Optional)</Label>
               <Textarea

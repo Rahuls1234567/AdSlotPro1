@@ -3,6 +3,7 @@ import { Link, useLocation } from "wouter";
 import {
   Sidebar,
   SidebarContent,
+  SidebarHeader,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
@@ -85,9 +86,31 @@ export function AppSidebar() {
 
   return (
     <Sidebar>
+      <SidebarHeader className="p-4 border-b flex items-center justify-center">
+        <div className="relative h-10 w-auto inline-block">
+          <img 
+            src="/logo.png" 
+            alt="Logo" 
+            className="h-10 w-auto object-contain opacity-0 pointer-events-none"
+          />
+          <div 
+            className="absolute inset-0 bg-primary"
+            style={{
+              WebkitMaskImage: 'url(/logo.png)',
+              WebkitMaskSize: 'contain',
+              WebkitMaskRepeat: 'no-repeat',
+              WebkitMaskPosition: 'center',
+              maskImage: 'url(/logo.png)',
+              maskSize: 'contain',
+              maskRepeat: 'no-repeat',
+              maskPosition: 'center',
+            }}
+          />
+        </div>
+      </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
-          <SidebarGroupLabel>Ad Banner System</SidebarGroupLabel>
+          <SidebarGroupLabel className="text-primary font-semibold">Ad Banner System</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
               {menuItems.map((item) => {
@@ -97,11 +120,11 @@ export function AppSidebar() {
                     <SidebarMenuButton 
                       asChild 
                       isActive={isActive}
-                      className={isActive ? "bg-primary/10 text-primary font-semibold border-l-2 border-primary" : ""}
+                      className={isActive ? "!bg-primary !text-primary-foreground font-semibold rounded-lg shadow-sm hover:!bg-primary hover:!text-primary-foreground" : ""}
                     >
                       <Link href={item.url} data-testid={`link-${item.title.toLowerCase().replace(/ /g, "-")}`}>
-                        <item.icon />
-                        <span>{item.title}</span>
+                        <item.icon className={isActive ? "!text-primary-foreground" : ""} />
+                        <span className={isActive ? "!text-primary-foreground" : ""}>{item.title}</span>
                       </Link>
                     </SidebarMenuButton>
                   </SidebarMenuItem>

@@ -32,13 +32,34 @@ export default function VPReportsPage() {
     return <Redirect to="/" />;
   }
 
-  const { data: workOrders = [], isLoading: workOrdersLoading } = useQuery<any[]>({
+  const { data: workOrdersData = [], isLoading: workOrdersLoading } = useQuery<Array<{ workOrder: any; items: any[] }>>({
     queryKey: ["/api/work-orders"],
   });
 
-  const { data: releaseOrders = [], isLoading: releaseOrdersLoading } = useQuery<any[]>({
+  const { data: releaseOrdersData = [], isLoading: releaseOrdersLoading } = useQuery<Array<{ releaseOrder: any; items: any[]; workOrder?: any; client?: any }>>({
     queryKey: ["/api/release-orders"],
   });
+
+  // Extract work orders from the nested structure
+  const workOrders = useMemo(() => {
+    return workOrdersData.map((wo) => wo.workOrder);
+  }, [workOrdersData]);
+
+  // Extract release orders from the nested structure
+  const releaseOrders = useMemo(() => {
+    return releaseOrdersData.map((ro) => ro.releaseOrder);
+  }, [releaseOrdersData]);
+
+  // Create a map of work orders by customWorkOrderId for quick lookup
+  const workOrderMap = useMemo(() => {
+    const map = new Map();
+    workOrdersData.forEach((wo) => {
+      if (wo.workOrder?.customWorkOrderId) {
+        map.set(wo.workOrder.customWorkOrderId, wo.workOrder);
+      }
+    });
+    return map;
+  }, [workOrdersData]);
 
   const { data: invoices = [], isLoading: invoicesLoading } = useQuery<any[]>({
     queryKey: ["/api/invoices"],
@@ -59,10 +80,10 @@ export default function VPReportsPage() {
       .reduce((sum, inv) => sum + Number(inv.amount ?? 0), 0);
     
     // Also check release orders with completed payment status
-    const roPayments = releaseOrders
-      .filter((ro) => ro.paymentStatus === "completed")
+    const roPayments = releaseOrdersData
+      .filter((ro) => ro.releaseOrder?.paymentStatus === "completed")
       .reduce((sum, ro) => {
-        const wo = workOrders.find((w) => w.id === ro.workOrderId);
+        const wo = ro.workOrder || (ro.releaseOrder?.customWorkOrderId ? workOrderMap.get(ro.releaseOrder.customWorkOrderId) : undefined);
         return sum + Number(wo?.totalAmount ?? 0);
       }, 0);
     
@@ -119,6 +140,19 @@ export default function VPReportsPage() {
     };
   }, [releaseOrders]);
 
+  // Get enriched release orders with work order data
+  const enrichedReleaseOrders = useMemo(() => {
+    return releaseOrdersData.map((roData) => {
+      const ro = roData.releaseOrder;
+      const wo = roData.workOrder || (ro.customWorkOrderId ? workOrderMap.get(ro.customWorkOrderId) : undefined);
+      return {
+        ...ro,
+        workOrder: wo,
+        client: roData.client,
+      };
+    });
+  }, [releaseOrdersData, workOrderMap]);
+
   const clientMetrics = useMemo(() => {
     const uniqueClients = new Set(workOrders.map((wo) => wo.clientId));
     const clientCount = uniqueClients.size;
@@ -142,11 +176,11 @@ export default function VPReportsPage() {
   }, [workOrders]);
 
   const recentReleaseOrders = useMemo(() => {
-    return releaseOrders
+    return enrichedReleaseOrders
       .slice()
       .sort((a, b) => new Date(b.issuedAt).getTime() - new Date(a.issuedAt).getTime())
       .slice(0, 10);
-  }, [releaseOrders]);
+  }, [enrichedReleaseOrders]);
 
   const isLoading = workOrdersLoading || releaseOrdersLoading || invoicesLoading || bookingsLoading;
 
@@ -368,8 +402,10 @@ export default function VPReportsPage() {
                     <TableBody>
                       {recentWorkOrders.map((wo) => (
                         <TableRow key={wo.id}>
-                          <TableCell className="font-medium">#{wo.id}</TableCell>
-                          <TableCell>{wo.businessSchoolName || `Client #${wo.clientId}`}</TableCell>
+                          <TableCell className="font-medium">
+                            {wo.customWorkOrderId || `WO #${wo.id}`}
+                          </TableCell>
+                          <TableCell>{wo.businessSchoolName || wo.contactName || `Client #${wo.clientId}`}</TableCell>
                           <TableCell>
                             <Badge variant="outline">{humanize(wo.status)}</Badge>
                           </TableCell>
@@ -482,8 +518,12 @@ export default function VPReportsPage() {
                     <TableBody>
                       {recentReleaseOrders.map((ro) => (
                         <TableRow key={ro.id}>
-                          <TableCell className="font-medium">#{ro.id}</TableCell>
-                          <TableCell>#{ro.workOrderId}</TableCell>
+                          <TableCell className="font-medium">
+                            {ro.customRoNumber || `RO #${ro.id}`}
+                          </TableCell>
+                          <TableCell>
+                            {ro.workOrder?.customWorkOrderId || ro.customWorkOrderId || `WO #${ro.workOrder?.id || 'N/A'}`}
+                          </TableCell>
                           <TableCell>
                             <Badge variant="outline">{humanize(ro.status)}</Badge>
                           </TableCell>

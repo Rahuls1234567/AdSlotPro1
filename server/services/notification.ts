@@ -2,7 +2,7 @@ import { emailService } from "./email";
 import { whatsappService } from "./whatsapp";
 import { db } from "../db";
 import { notifications, users, bookings } from "@shared/schema";
-import { eq } from "drizzle-orm";
+import { eq, desc } from "drizzle-orm";
 
 interface NotificationPayload {
   userId: number;
@@ -237,14 +237,14 @@ class NotificationService {
     }
   }
 
-  // Get user notifications
+  // Get user notifications (latest first)
   async getUserNotifications(userId: number) {
     try {
       return await db
         .select()
         .from(notifications)
         .where(eq(notifications.userId, userId))
-        .orderBy(notifications.createdAt);
+        .orderBy(desc(notifications.createdAt)); // Latest first
     } catch (error) {
       console.error("Error getting user notifications:", error);
       return [];

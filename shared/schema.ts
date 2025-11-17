@@ -134,7 +134,7 @@ export const bookings = pgTable("bookings", {
   id: serial("id").primaryKey(),
   clientId: integer("client_id").notNull().references(() => users.id),
   customSlotId: text("custom_slot_id"), // Custom slot ID like web0001, mob0001, etc. (will be made NOT NULL after data migration)
-  customWorkOrderId: text("custom_work_order_id"), // Custom work order ID like WOWEB20260001, WOEMI20260001, etc.
+  customWorkOrderId: text("custom_work_order_id"), // Custom work order ID like WOWEB25260001, WOEMI25260001, etc.
   startDate: date("start_date").notNull(),
   endDate: date("end_date").notNull(),
   status: bookingStatusEnum("status").default("pending_manager").notNull(),
@@ -227,7 +227,7 @@ export type Proposal = typeof proposals.$inferSelect;
 export const invoices = pgTable("invoices", {
   id: serial("id").primaryKey(),
   bookingId: integer("booking_id").references(() => bookings.id),
-  customWorkOrderId: text("custom_work_order_id"), // Custom work order ID like WOWEB20260001, WOEMI20260001, etc.
+  customWorkOrderId: text("custom_work_order_id"), // Custom work order ID like WOWEB25260001, WOEMI25260001, etc.
   amount: decimal("amount", { precision: 10, scale: 2 }).default("0").notNull(),
   status: paymentStatusEnum("status").default("pending").notNull(),
   fileUrl: text("file_url"),
@@ -315,7 +315,7 @@ export type WorkOrder = typeof workOrders.$inferSelect;
 
 export const workOrderItems = pgTable("work_order_items", {
   id: serial("id").primaryKey(),
-  customWorkOrderId: text("custom_work_order_id").notNull(), // Custom work order ID like WOWEB20260001, WOEMI20260001, etc.
+  customWorkOrderId: text("custom_work_order_id").notNull(), // Custom work order ID like WOWEB25260001, WOEMI25260001, etc.
   customSlotId: text("custom_slot_id"), // Custom slot ID like web0001, mob0001, etc. (null for addons)
   addonType: addonTypeEnum("addon_type"),
   startDate: date("start_date").notNull(),
@@ -332,8 +332,8 @@ export type WorkOrderItem = typeof workOrderItems.$inferSelect;
 // Release Orders
 export const releaseOrders = pgTable("release_orders", {
   id: serial("id").primaryKey(),
-  customWorkOrderId: text("custom_work_order_id").notNull(), // Custom work order ID like WOWEB20260001, WOEMI20260001, etc.
-  customRoNumber: text("custom_ro_number"), // Custom RO ID like ROWEB20260001, ROEMI20260001, etc.
+  customWorkOrderId: text("custom_work_order_id").notNull(), // Custom work order ID like WOWEB25260001, WOEMI25260001, etc.
+  customRoNumber: text("custom_ro_number"), // Custom RO ID like ROWEB25260001, ROEMI25260001, etc.
   roNumber: text("ro_number"), // Legacy field, will be replaced by customRoNumber
   status: releaseOrderStatusEnum("status").default("issued").notNull(),
   issuedAt: timestamp("issued_at").defaultNow().notNull(),

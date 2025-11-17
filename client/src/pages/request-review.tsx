@@ -81,7 +81,7 @@ export default function RequestReviewPage() {
         endDate: pending.endDate,
       }));
 
-      await fetch("/api/work-orders", {
+      const response = await fetch("/api/work-orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -96,11 +96,23 @@ export default function RequestReviewPage() {
 
       setSubmitted(true);
       setShowSuccess(true);
-      toast({ title: "Request raised", description: "Manager will review your request shortly." });
+      
+      // Display all work order IDs
+      const workOrders = response.workOrders || [];
+      if (workOrders.length > 0) {
+        const workOrderIds = workOrders.map((wo: any) => wo.customWorkOrderId || `#${wo.id}`).join(", ");
+        toast({ 
+          title: "Request raised", 
+          description: `Work Orders created: ${workOrderIds}. Manager will review your request shortly.` 
+        });
+      } else {
+        toast({ title: "Request raised", description: "Manager will review your request shortly." });
+      }
+      
       setTimeout(() => {
         localStorage.removeItem("pendingRequestSelection");
         setLocation("/");
-      }, 1200);
+      }, 3000); // Increased timeout to allow reading the work order IDs
     } catch (e: any) {
       toast({ title: "Error", description: e?.message || "Failed to raise request", variant: "destructive" });
     }

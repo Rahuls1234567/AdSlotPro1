@@ -15,6 +15,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -23,6 +24,7 @@ import type { Slot, Booking } from "@shared/schema";
 import { useAuth } from "@/lib/auth-context";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { Pencil, Trash2 } from "lucide-react";
 
 const MEDIA_OPTIONS: Array<{ value: "all" | Slot["mediaType"]; label: string }> = [
   { value: "all", label: "All media" },
@@ -128,6 +130,9 @@ export default function ManagerSlotsPage() {
   const [statusFilter, setStatusFilter] = useState<(typeof STATUS_OPTIONS)[number]["value"]>("all");
   const [positionFilter, setPositionFilter] = useState<string>("all");
   const [createOpen, setCreateOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [editingSlot, setEditingSlot] = useState<Slot | null>(null);
+  const [deleteSlot, setDeleteSlot] = useState<Slot | null>(null);
 
   // Reset position filter when media type changes
   const handleMediaFilterChange = (value: string) => {
@@ -144,6 +149,18 @@ export default function ManagerSlotsPage() {
       pageType: "other", // Default page type (hidden from form)
       position: "",
       dimensions: "728x90", // Default dimensions
+      pricing: 0,
+      status: "available",
+    },
+  });
+
+  const editSlotForm = useForm<z.infer<typeof createSlotSchema>>({
+    resolver: zodResolver(createSlotSchema),
+    defaultValues: {
+      mediaType: "website",
+      pageType: "other",
+      position: "",
+      dimensions: "728x90",
       pricing: 0,
       status: "available",
     },
@@ -198,6 +215,26 @@ export default function ManagerSlotsPage() {
   // Ensure positions is always an array
   const positions = Array.isArray(positionsData) ? positionsData : [];
 
+  // Fetch positions for edit form
+  const selectedEditMediaType = editSlotForm.watch("mediaType") || "website";
+  const dbEditMediaType = selectedEditMediaType ? mapEnumToMediaType(selectedEditMediaType) : null;
+  const { data: editPositionsData } = useQuery<string[]>({
+    queryKey: ["/api/positions", dbEditMediaType, "edit"],
+    queryFn: async () => {
+      if (!dbEditMediaType) return [];
+      try {
+        const response = await apiRequest("GET", `/api/positions?mediaType=${encodeURIComponent(dbEditMediaType)}`);
+        const result = await response.json();
+        return Array.isArray(result) ? result : [];
+      } catch (error) {
+        return [];
+      }
+    },
+    enabled: !!dbEditMediaType && !!selectedEditMediaType && editOpen,
+    retry: 1,
+  });
+  const editPositions = Array.isArray(editPositionsData) ? editPositionsData : [];
+
   const createSlotMutation = useMutation({
     mutationFn: async (payload: z.infer<typeof createSlotSchema>) => {
       return await apiRequest("POST", "/api/slots", {
@@ -224,6 +261,106 @@ export default function ManagerSlotsPage() {
     },
   });
 
+  const updateSlotMutation = useMutation({
+    mutationFn: async ({ slotId, payload }: { slotId: number; payload: z.infer<typeof createSlotSchema> }) => {
+      return await apiRequest("PATCH", `/api/slots/${slotId}`, {
+        ...payload,
+        pricing: String(payload.pricing),
+      });
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["/api/slots"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/bookings"] }),
+      ]);
+      toast({ title: "Slot updated", description: "Slot has been updated successfully." });
+      editSlotForm.reset();
+      setEditOpen(false);
+      setEditingSlot(null);
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Failed to update slot",
+        description: error?.message || "Please try again later.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const deleteSlotMutation = useMutation({
+    mutationFn: async (slotId: number) => {
+      const res = await fetch(`/api/slots/${slotId}`, {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      });
+      
+      const contentType = res.headers.get("content-type");
+      const isJson = contentType && contentType.includes("application/json");
+      const text = await res.text();
+      
+      if (!res.ok) {
+        let errorMessage = "Failed to delete slot";
+        try {
+          if (isJson) {
+            const errorData = JSON.parse(text);
+            errorMessage = errorData.error || errorMessage;
+          } else {
+            if (text.includes("<!DOCTYPE") || text.includes("<html")) {
+              errorMessage = `Server error (${res.status}). Please check if the server is running.`;
+            } else {
+              errorMessage = text || errorMessage;
+            }
+          }
+        } catch (parseError) {
+          errorMessage = `Failed to delete slot (${res.status} ${res.statusText})`;
+        }
+        throw new Error(errorMessage);
+      }
+      
+      if (isJson) {
+        return JSON.parse(text);
+      } else {
+        return { success: true, message: text };
+      }
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["/api/slots"] }),
+        queryClient.invalidateQueries({ queryKey: ["/api/bookings"] }),
+      ]);
+      toast({ title: "Slot deleted", description: "Slot has been deleted successfully." });
+      setDeleteSlot(null);
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Failed to delete slot",
+        description: error?.message || "The slot may have associated records.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const handleEdit = (slot: Slot) => {
+    setEditingSlot(slot);
+    const enumMediaType = mapMediaTypeToEnum(slot.mediaType);
+    editSlotForm.reset({
+      mediaType: enumMediaType,
+      pageType: slot.pageType || "other",
+      position: slot.position || "",
+      dimensions: slot.dimensions || "728x90",
+      pricing: Number(slot.pricing) || 0,
+      status: (slot.status as "available" | "pending") || "available",
+    });
+    setEditOpen(true);
+  };
+
+  const handleDelete = () => {
+    if (!deleteSlot) return;
+    deleteSlotMutation.mutate(deleteSlot.id);
+  };
+
   const enhancedSlots = useMemo(() => {
     const busyStatuses = new Set<Booking["status"]>([
       "pending_manager",
@@ -245,7 +382,13 @@ export default function ManagerSlotsPage() {
 
     return (slots || []).map((slot) => {
       const activeBooking = (bookings || []).find((booking) => {
-        if (booking.slotId !== slot.id) return false;
+        // Match by customSlotId (string) with slot.slotId (string), or fallback to slot.id if needed
+        if (booking.customSlotId && slot.slotId) {
+          if (booking.customSlotId !== slot.slotId) return false;
+        } else {
+          // Fallback: if customSlotId doesn't match, skip this booking
+          return false;
+        }
         if (!busyStatuses.has(booking.status as Booking["status"])) return false;
         const bookingEnd = new Date(booking.endDate);
         return bookingEnd >= now;
@@ -365,11 +508,11 @@ export default function ManagerSlotsPage() {
 
   const stats = useMemo(() => {
     const total = enhancedSlots.length;
-    const byStatus = STATUS_OPTIONS.reduce<Record<DerivedStatus, number>>((acc, option) => {
+    const byStatus = STATUS_OPTIONS.reduce<Partial<Record<DerivedStatus, number>>>((acc, option) => {
       if (option.value === "all") return acc;
       acc[option.value] = enhancedSlots.filter((slot) => slot.derivedStatus === option.value).length;
       return acc;
-    }, {} as Record<DerivedStatus, number>);
+    }, {});
     return { total, byStatus };
   }, [enhancedSlots]);
 
@@ -579,7 +722,7 @@ export default function ManagerSlotsPage() {
             </CardHeader>
             <CardContent>
               <div className="text-2xl font-semibold">
-                {stats.byStatus[option.value] ?? 0}
+                {option.value !== "all" ? (stats.byStatus[option.value] ?? 0) : 0}
               </div>
             </CardContent>
           </Card>
@@ -682,9 +825,33 @@ export default function ManagerSlotsPage() {
                 <div key={slot.id} className="space-y-2 rounded-lg border bg-card p-4">
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-semibold">{slot.slotId || `#${slot.id}`}</span>
-                    <Badge variant={slot.derivedStatus === "available" ? "secondary" : slot.derivedStatus === "booked" || slot.derivedStatus === "blocked" ? "destructive" : "outline"}>
-                      {slot.derivedStatus.replace(/_/g, " ")}
-                    </Badge>
+                    <div className="flex items-center gap-2">
+                      <Badge variant={slot.derivedStatus === "available" ? "secondary" : slot.derivedStatus === "booked" || slot.derivedStatus === "blocked" ? "destructive" : "outline"}>
+                        {slot.derivedStatus.replace(/_/g, " ")}
+                      </Badge>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleEdit(slot);
+                        }}
+                        className="h-7 w-7 p-0"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeleteSlot(slot);
+                        }}
+                        className="h-7 w-7 p-0 text-destructive hover:text-destructive"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
                   </div>
                   <div className="space-y-1 text-sm text-muted-foreground">
                     <div className="flex items-center justify-between">
@@ -752,6 +919,199 @@ export default function ManagerSlotsPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* Edit Slot Dialog */}
+      <Dialog open={editOpen} onOpenChange={(open) => {
+        setEditOpen(open);
+        if (!open) {
+          setEditingSlot(null);
+          editSlotForm.reset();
+        }
+      }}>
+        <DialogContent className="sm:max-w-[600px]">
+          <DialogHeader>
+            <DialogTitle>Edit Slot</DialogTitle>
+            <DialogDescription>
+              Update the slot details.
+            </DialogDescription>
+          </DialogHeader>
+          {editingSlot && (
+            <Form {...editSlotForm}>
+              <form
+                onSubmit={editSlotForm.handleSubmit((values) => {
+                  updateSlotMutation.mutate({ slotId: editingSlot.id, payload: values });
+                })}
+                className="space-y-4"
+              >
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <FormField
+                    control={editSlotForm.control}
+                    name="mediaType"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Media Type</FormLabel>
+                        <Select 
+                          onValueChange={(value) => {
+                            field.onChange(value);
+                            editSlotForm.setValue("position", "");
+                          }} 
+                          value={field.value || undefined}
+                        >
+                          <FormControl>
+                            <SelectTrigger>
+                              <SelectValue placeholder="Select media type" />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            {mediaTypes.map((mediaType) => {
+                              const enumValue = mapMediaTypeToEnum(mediaType);
+                              return (
+                                <SelectItem key={`${mediaType}-${enumValue}`} value={enumValue}>
+                                  {mediaType}
+                                </SelectItem>
+                              );
+                            })}
+                          </SelectContent>
+                        </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  <FormField
+                    control={editSlotForm.control}
+                    name="status"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Status</FormLabel>
+                        <Select onValueChange={field.onChange} value={field.value}>
+                          <FormControl>
+                            <SelectTrigger>
+                              <SelectValue placeholder="Select status" />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            <SelectItem value="available">Available</SelectItem>
+                            <SelectItem value="pending">Pending</SelectItem>
+                            <SelectItem value="booked">Booked</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+
+                <FormField
+                  control={editSlotForm.control}
+                  name="position"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Position</FormLabel>
+                      <Select 
+                        key={`edit-position-select-${dbEditMediaType}-${editPositions.length}`}
+                        onValueChange={field.onChange} 
+                        value={field.value || ""}
+                        disabled={!selectedEditMediaType}
+                      >
+                        <FormControl>
+                          <SelectTrigger>
+                            <SelectValue placeholder={
+                              !selectedEditMediaType 
+                                ? "Select media type first" 
+                                : editPositions.length === 0 
+                                  ? "No positions available" 
+                                  : "Select position"
+                            } />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          {editPositions && Array.isArray(editPositions) && editPositions.length > 0 ? (
+                            editPositions.map((position, index) => (
+                              <SelectItem key={`${position}-${index}`} value={position}>
+                                {position}
+                              </SelectItem>
+                            ))
+                          ) : (
+                            <SelectItem value="manual" disabled>
+                              {selectedEditMediaType ? `No positions found for ${dbEditMediaType}. Enter manually below.` : "Select media type first"}
+                            </SelectItem>
+                          )}
+                        </SelectContent>
+                      </Select>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <FormField
+                    control={editSlotForm.control}
+                    name="dimensions"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Dimensions</FormLabel>
+                        <FormControl>
+                          <Input placeholder="e.g. 728x90" {...field} value={field.value || "728x90"} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                </div>
+
+                <FormField
+                  control={editSlotForm.control}
+                  name="pricing"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Pricing (₹)</FormLabel>
+                      <FormControl>
+                        <Input type="number" placeholder="0" {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <Button type="button" variant="outline" onClick={() => {
+                    setEditOpen(false);
+                    setEditingSlot(null);
+                    editSlotForm.reset();
+                  }}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" disabled={updateSlotMutation.isPending}>
+                    {updateSlotMutation.isPending ? "Updating..." : "Update Slot"}
+                  </Button>
+                </div>
+              </form>
+            </Form>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Confirmation Dialog */}
+      <AlertDialog open={!!deleteSlot} onOpenChange={(open) => !open && setDeleteSlot(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Slot</AlertDialogTitle>
+            <AlertDialogDescription>
+              Are you sure you want to delete slot <strong>{deleteSlot?.slotId || `#${deleteSlot?.id}`}</strong>? This action cannot be undone and will permanently delete the slot from the database.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteSlotMutation.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction 
+              onClick={handleDelete} 
+              disabled={deleteSlotMutation.isPending}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deleteSlotMutation.isPending ? "Deleting..." : "Delete"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

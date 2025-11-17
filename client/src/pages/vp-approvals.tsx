@@ -7,6 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Info } from "lucide-react";
+import { useAuth } from "@/lib/auth-context";
 
 interface ReleaseOrderEntry {
   releaseOrder: any;
@@ -133,8 +134,13 @@ const renderReleaseOrders = (rows: ReleaseOrderEntry[], onViewDetails: (entry: R
               <CardTitle className="text-lg">Release Order {entry.releaseOrder.customRoNumber || `#${entry.releaseOrder.id}`}</CardTitle>
               <CardDescription>
                 <div className="text-sm font-medium text-foreground">
-                  Work Order: {entry.releaseOrder.workOrder?.customWorkOrderId || `WO #${entry.releaseOrder.workOrderId}`}
+                  Work Order: {entry.workOrder?.customWorkOrderId || entry.releaseOrder.customWorkOrderId || `WO #${entry.workOrder?.id || 'N/A'}`}
                 </div>
+                {entry.client && (
+                  <div className="text-xs text-muted-foreground mt-1">
+                    Client: {entry.client.name}
+                  </div>
+                )}
                 <div className="text-xs text-muted-foreground mt-1">
                   {formatCurrency(entry.workOrder?.totalAmount)}
                 </div>
@@ -154,8 +160,8 @@ const renderReleaseOrders = (rows: ReleaseOrderEntry[], onViewDetails: (entry: R
 export default function VPApprovalsPage() {
   const [selectedEntry, setSelectedEntry] = useState<ReleaseOrderEntry | null>(null);
 
-  // Fetch all orders that VP has approved
-  // 1. Orders awaiting PV Sir review (pending_pv_review)
+  // Fetch all approved orders (show all approved orders, not just those approved by current VP)
+  // 1. Orders awaiting PV Sir review (pending_pv_review) - show all
   const { data: pendingPVReview = [], isLoading: loadingPendingPV } = useQuery<ReleaseOrderEntry[]>({
     queryKey: ["/api/release-orders", { status: "pending_pv_review" }],
   });

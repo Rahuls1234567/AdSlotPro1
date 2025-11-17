@@ -469,7 +469,7 @@ export default function ClientDashboard() {
         return [];
       }
     },
-    enabled: selectedMedia !== "email", // Don't fetch for email
+    enabled: selectedMedia !== "email",
     retry: 1,
     staleTime: 0,
   });
@@ -478,7 +478,7 @@ export default function ClientDashboard() {
 
   // Fetch available slots based on selected dates and position
   const { data: availableSlots, isLoading } = useQuery<any[]>({
-    queryKey: ["/api/slots/availability", { 
+    queryKey: ["/api/slots/availability", {
       startDate: startDate?.toISOString().split("T")[0],
       endDate: endDate?.toISOString().split("T")[0],
       mediaType: selectedMedia,
@@ -546,462 +546,430 @@ export default function ClientDashboard() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-gradient-to-b from-background to-muted/20">
-      <div className="border-b bg-background/80 backdrop-blur-sm shadow-sm flex-shrink-0">
-        <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 p-6 md:p-8">
-          <div className="flex flex-col gap-6 md:flex-row md:items-start md:justify-between">
-            <div className="space-y-1">
-              <h1 className="text-3xl font-bold tracking-tight" data-testid="text-dashboard-title">
-                Welcome, {user?.name}
-              </h1>
-              <p className="text-muted-foreground">
-                Select your ad campaign dates and choose advertising slots
-              </p>
+    <div className="min-h-screen flex flex-col bg-gradient-to-b from-slate-50 to-slate-100">
+      <header className="w-full border-b bg-white/60 backdrop-blur-md shadow-sm">
+        <div className="mx-auto w-full max-w-7xl p-6 md:flex md:items-center md:justify-between">
+          <div className="flex items-start gap-4">
+            <div className="rounded-full bg-gradient-to-br from-primary/20 to-primary/10 p-3 shadow-sm">
+              <Monitor className="w-6 h-6 text-primary" />
             </div>
-            <div className="flex flex-col gap-4 sm:flex-row">
-              <div className="space-y-2">
-                <label className="text-sm font-semibold text-foreground">From Date</label>
-                <input
-                  type="date"
-                  className="h-10 w-full rounded-lg border border-input bg-background px-4 py-2 text-sm ring-offset-background transition-colors file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                  value={startDate ? startDate.toISOString().split("T")[0] : ""}
-                  onChange={(e) => {
-                    const newStart = e.target.value ? new Date(e.target.value) : null;
-                    handleDateChange(newStart, endDate);
-                  }}
-                />
-              </div>
-              <div className="space-y-2">
-                <label className="text-sm font-semibold text-foreground">To Date</label>
-                <input
-                  type="date"
-                  className="h-10 w-full rounded-lg border border-input bg-background px-4 py-2 text-sm ring-offset-background transition-colors file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                  value={endDate ? endDate.toISOString().split("T")[0] : ""}
-                  onChange={(e) => {
-                    const newEnd = e.target.value ? new Date(e.target.value) : null;
-                    handleDateChange(startDate, newEnd);
-                  }}
-                />
-              </div>
+            <div>
+              <h1 className="text-2xl font-semibold text-slate-900">Welcome, {user?.name}</h1>
+              <p className="text-sm text-slate-500">Select your campaign dates and choose advertising slots</p>
             </div>
           </div>
 
+          <div className="mt-4 flex items-center gap-4 md:mt-0">
+            <div className="grid grid-cols-2 gap-3 sm:flex sm:gap-4">
+              <label className="sr-only">From Date</label>
+              <input
+                type="date"
+                className="h-10 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                value={startDate ? startDate.toISOString().split("T")[0] : ""}
+                onChange={(e) => {
+                  const newStart = e.target.value ? new Date(e.target.value) : null;
+                  handleDateChange(newStart, endDate);
+                }}
+              />
+              <label className="sr-only">To Date</label>
+              <input
+                type="date"
+                className="h-10 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                value={endDate ? endDate.toISOString().split("T")[0] : ""}
+                onChange={(e) => {
+                  const newEnd = e.target.value ? new Date(e.target.value) : null;
+                  handleDateChange(startDate, newEnd);
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-7xl p-6 space-y-6">
+          {/* Campaign summary */}
           {startDate && endDate && (
-            <Card className="border-2 shadow-md">
-              <CardHeader className="pb-3">
-                <CardTitle className="text-base font-semibold">Campaign Period Summary</CardTitle>
+            <Card className="rounded-2xl border-slate-100 shadow-md">
+              <CardHeader className="flex items-center justify-between pb-0">
+                <CardTitle className="text-lg font-semibold">Campaign Period Summary</CardTitle>
+                <div className="text-sm text-slate-500">{startDate.toISOString().split("T")[0]} → {endDate.toISOString().split("T")[0]}</div>
               </CardHeader>
               <CardContent>
-                <div className="flex flex-wrap items-center gap-8 text-sm">
+                <div className="flex flex-wrap items-center gap-8">
                   <div className="space-y-1">
-                    <div className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Duration</div>
-                    <div className="text-2xl font-bold text-foreground">
+                    <div className="text-xs font-medium text-slate-400 uppercase tracking-wide">Duration</div>
+                    <div className="text-2xl font-bold text-slate-900">
                       {Math.ceil((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24))} days
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <div className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Available Slots</div>
-                    <div className="text-2xl font-bold text-primary">
-                      {filteredSlots.length}
-                    </div>
+                    <div className="text-xs font-medium text-slate-400 uppercase tracking-wide">Available Slots</div>
+                    <div className="text-2xl font-bold text-primary">{filteredSlots.length}</div>
                   </div>
                 </div>
               </CardContent>
             </Card>
           )}
-        </div>
-      </div>
 
-      <div className="flex-1 overflow-y-auto min-h-0">
-        <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 p-6 md:p-8 pb-24">
-          <Card className="shadow-lg border-2">
-          <CardHeader className="pb-4">
-            <div className="flex items-center justify-between">
-              <div className="space-y-1">
-                <CardTitle className="text-2xl font-bold">Select Advertising Slots</CardTitle>
-                <CardDescription className="text-base">
-                  Choose your advertising slots for the selected campaign period
-                </CardDescription>
-              </div>
-              <div className="hidden sm:flex items-center justify-center w-12 h-12 rounded-full bg-primary/10">
-                <Monitor className="w-6 h-6 text-primary" />
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-6">
-            {/* Media Type Selector - Enhanced Segmented Control */}
-            <div className="flex flex-col gap-3">
-              <label className="text-sm font-semibold text-foreground">Media Type</label>
-              <div className="inline-flex items-center gap-1.5 rounded-xl bg-muted/60 p-1.5 shadow-inner">
-                <button
-                  onClick={() => handleMediaChange("website")}
-                  className={`px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 ${
-                    selectedMedia === "website"
-                      ? "bg-background text-foreground shadow-md scale-105"
-                      : "text-muted-foreground hover:text-foreground hover:bg-muted/80"
-                  }`}
-                >
-                  Website
-                </button>
-                <button
-                  onClick={() => handleMediaChange("whatsapp")}
-                  className={`px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 ${
-                    selectedMedia === "whatsapp"
-                      ? "bg-background text-foreground shadow-md scale-105"
-                      : "text-muted-foreground hover:text-foreground hover:bg-muted/80"
-                  }`}
-                >
-                  WhatsApp
-                </button>
-                <button
-                  onClick={() => handleMediaChange("mobile")}
-                  className={`px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 ${
-                    selectedMedia === "mobile"
-                      ? "bg-background text-foreground shadow-md scale-105"
-                      : "text-muted-foreground hover:text-foreground hover:bg-muted/80"
-                  }`}
-                >
-                  Mobile App
-                </button>
-                <button
-                  onClick={() => handleMediaChange("magazine")}
-                  className={`px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 ${
-                    selectedMedia === "magazine"
-                      ? "bg-background text-foreground shadow-md scale-105"
-                      : "text-muted-foreground hover:text-foreground hover:bg-muted/80"
-                  }`}
-                >
-                  Magazine
-                </button>
-                <button
-                  onClick={() => handleMediaChange("email")}
-                  className={`px-5 py-2.5 rounded-lg text-sm font-semibold transition-all duration-200 ${
-                    selectedMedia === "email"
-                      ? "bg-background text-foreground shadow-md scale-105"
-                      : "text-muted-foreground hover:text-foreground hover:bg-muted/80"
-                  }`}
-                >
-                  Email
-                </button>
-              </div>
-            </div>
-
-            {/* Position dropdown - visible for all media types except email */}
-            {(selectedMedia === "website" || selectedMedia === "mobile" || selectedMedia === "magazine" || selectedMedia === "whatsapp") && (
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
-                <label className="text-sm font-semibold text-foreground min-w-[80px]">Position</label>
-                <Select 
-                  value={selectedPosition} 
-                  onValueChange={setSelectedPosition}
-                  disabled={isLoadingPositions || positions.length === 0}
-                >
-                  <SelectTrigger className="w-full sm:w-80 h-11" data-testid="select-position">
-                    <SelectValue placeholder={
-                      isLoadingPositions 
-                        ? "Loading positions..." 
-                        : positions.length === 0 
-                          ? "No positions available" 
-                          : "All positions"
-                    } />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All positions</SelectItem>
-                    {isLoadingPositions ? (
-                      <SelectItem value="loading" disabled>Loading positions...</SelectItem>
-                    ) : positions.length > 0 ? (
-                      positions.map((position) => (
-                        <SelectItem key={position} value={position}>
-                          {position}
-                        </SelectItem>
-                      ))
-                    ) : (
-                      <SelectItem value="none" disabled>No positions available</SelectItem>
-                    )}
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-
-            {/* Content based on selected media */}
-            {selectedMedia === "website" && (
-              <div className="space-y-4">
-                {!startDate || !endDate ? (
-                  <div className="text-center py-20 bg-gradient-to-br from-muted/50 to-muted/30 rounded-xl border-2 border-dashed">
-                    <div className="flex flex-col items-center gap-3">
-                      <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center">
-                        <Monitor className="w-8 h-8 text-primary" />
-                      </div>
-                      <p className="text-base font-medium text-foreground">Select Campaign Dates</p>
-                      <p className="text-sm text-muted-foreground max-w-md">Please select start and end dates above to view available advertising slots</p>
-                    </div>
-                  </div>
-                ) : isLoading ? (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
-                    {[...Array(12)].map((_, i) => (
-                      <Skeleton key={i} className="h-28 w-full rounded-lg" />
-                    ))}
-                  </div>
-                ) : filteredSlots.length === 0 ? (
-                  <div className="text-center py-20 bg-gradient-to-br from-muted/50 to-muted/30 rounded-xl border-2 border-dashed">
-                    <div className="flex flex-col items-center gap-3">
-                      <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center">
-                        <Monitor className="w-8 h-8 text-muted-foreground" />
-                      </div>
-                      <p className="text-base font-medium text-foreground">No Slots Available</p>
-                      <p className="text-sm text-muted-foreground max-w-md">No slots found for the selected position and dates. Try adjusting your filters or date range.</p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="bg-card rounded-xl border-2 p-6 shadow-sm">
-                    <SlotGrid
-                      slots={filteredSlots}
-                      selectedSlots={selectedSlotIds}
-                      onSlotSelect={toggleSelectSlot}
-                      onSlotInfo={openInfo}
-                      selectable
-                      mediaType="website"
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-
-            {selectedMedia === "mobile" && (
-              <div>
-                {!startDate || !endDate ? (
-                  <div className="text-center py-20 bg-gradient-to-br from-muted/50 to-muted/30 rounded-xl border-2 border-dashed">
-                    <div className="flex flex-col items-center gap-3">
-                      <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center">
-                        <Monitor className="w-8 h-8 text-primary" />
-                      </div>
-                      <p className="text-base font-medium text-foreground">Select Campaign Dates</p>
-                      <p className="text-sm text-muted-foreground max-w-md">Please select start and end dates above to view available mobile app slots</p>
-                    </div>
-                  </div>
-                ) : isLoading ? (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-                    {[...Array(8)].map((_, i) => (
-                      <Skeleton key={i} className="h-32 w-full rounded-lg" />
-                    ))}
-                  </div>
-                ) : filteredSlots.length === 0 ? (
-                  <div className="text-center py-20 bg-gradient-to-br from-muted/50 to-muted/30 rounded-xl border-2 border-dashed">
-                    <div className="flex flex-col items-center gap-3">
-                      <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center">
-                        <Monitor className="w-8 h-8 text-muted-foreground" />
-                      </div>
-                      <p className="text-base font-medium text-foreground">No Mobile Slots Available</p>
-                      <p className="text-sm text-muted-foreground max-w-md">No mobile app slots found for the selected position and dates.</p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="bg-card rounded-xl border-2 p-6 shadow-sm">
-                    <SlotGrid
-                      slots={filteredSlots}
-                      selectedSlots={selectedSlotIds}
-                      onSlotSelect={toggleSelectSlot}
-                      onSlotInfo={openInfo}
-                      selectable
-                      mediaType="mobile"
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-
-            {selectedMedia === "magazine" && (
-              <div>
-                {!startDate || !endDate ? (
-                  <div className="text-center py-20 bg-gradient-to-br from-muted/50 to-muted/30 rounded-xl border-2 border-dashed">
-                    <div className="flex flex-col items-center gap-3">
-                      <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center">
-                        <Monitor className="w-8 h-8 text-primary" />
-                      </div>
-                      <p className="text-base font-medium text-foreground">Select Campaign Dates</p>
-                      <p className="text-sm text-muted-foreground max-w-md">Please select start and end dates above to view available magazine slots</p>
-                    </div>
-                  </div>
-                ) : isLoading ? (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {[...Array(4)].map((_, i) => (
-                      <Skeleton key={i} className="h-48 w-full rounded-lg" />
-                    ))}
-                  </div>
-                ) : filteredSlots.length === 0 ? (
-                  <div className="text-center py-20 bg-gradient-to-br from-muted/50 to-muted/30 rounded-xl border-2 border-dashed">
-                    <div className="flex flex-col items-center gap-3">
-                      <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center">
-                        <Monitor className="w-8 h-8 text-muted-foreground" />
-                      </div>
-                      <p className="text-base font-medium text-foreground">No Magazine Slots Available</p>
-                      <p className="text-sm text-muted-foreground max-w-md">No magazine slots found for the selected position and dates.</p>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="bg-card rounded-xl border-2 p-6 shadow-sm">
-                    <SlotGrid
-                      slots={filteredSlots}
-                      selectedSlots={selectedSlotIds}
-                      onSlotSelect={toggleSelectSlot}
-                      onSlotInfo={openInfo}
-                      selectable
-                      mediaType="magazine"
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-
-            {selectedMedia === "email" && (
-              <div className="bg-gradient-to-br from-card to-muted/30 rounded-xl border-2 p-8 shadow-sm">
-                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-lg bg-primary/10 flex items-center justify-center">
-                        <Mail className="h-5 w-5 text-primary" />
-                      </div>
-                      <h3 className="text-lg font-bold">Email Campaign</h3>
-                    </div>
-                    <p className="text-sm text-muted-foreground max-w-md">
-                      Treat Email like a slot. Select it to include this channel for your chosen campaign period.
-                    </p>
-                  </div>
-                  <button
-                    className={`px-6 py-3 rounded-lg text-sm font-semibold border-2 transition-all duration-200 shadow-sm ${
-                      includeEmail 
-                        ? 'bg-primary text-primary-foreground border-primary shadow-md hover:bg-primary/90' 
-                        : 'bg-transparent text-primary border-primary hover:bg-primary/10 hover:shadow-md'
-                    }`}
-                    onClick={() => setIncludeEmail(v => !v)}
-                    data-testid="button-toggle-email"
-                  >
-                    {includeEmail ? '✓ Selected' : 'Select Email'}
-                  </button>
+          {/* Controls + Card */}
+          <Card className="rounded-2xl border-slate-100 shadow-lg">
+            <CardHeader className="pb-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <CardTitle className="text-2xl font-semibold">Select Advertising Slots</CardTitle>
+                  <CardDescription className="text-slate-500">Choose your advertising slots for the selected campaign period</CardDescription>
+                </div>
+                <div className="hidden sm:flex items-center justify-center w-12 h-12 rounded-lg bg-primary/10">
+                  <Monitor className="w-6 h-6 text-primary" />
                 </div>
               </div>
-            )}
+            </CardHeader>
 
-            {selectedMedia === "whatsapp" && (
+            <CardContent className="space-y-6">
+              {/* Media Selector */}
+              <div className="flex flex-col gap-3">
+                <label className="text-sm font-medium text-slate-700">Media Type</label>
+                <div className="inline-flex items-center gap-1 rounded-xl bg-slate-50 p-1.5 shadow-inner">
+                  {[
+                    { key: 'website', label: 'Website' },
+                    { key: 'whatsapp', label: 'WhatsApp' },
+                    { key: 'mobile', label: 'Mobile App' },
+                    { key: 'magazine', label: 'Magazine' },
+                    { key: 'email', label: 'Email' },
+                  ].map((m) => (
+                    <button
+                      key={m.key}
+                      onClick={() => handleMediaChange(m.key as any)}
+                      className={`px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-offset-1 focus:ring-primary/30 ${
+                        selectedMedia === m.key
+                          ? 'bg-primary text-primary-foreground shadow-sm'
+                          : 'text-slate-500 hover:bg-slate-100'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Position dropdown */}
+              {(selectedMedia === "website" || selectedMedia === "mobile" || selectedMedia === "magazine" || selectedMedia === "whatsapp") && (
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-start">
+                  <label className="text-sm font-medium text-slate-700 min-w-[80px]">Position</label>
+                  <Select value={selectedPosition} onValueChange={setSelectedPosition} disabled={isLoadingPositions || positions.length === 0}>
+                    <SelectTrigger className="w-full sm:w-80 h-11">
+                      <SelectValue placeholder={
+                        isLoadingPositions ? 'Loading positions...' : positions.length === 0 ? 'No positions available' : 'All positions'
+                      } />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All positions</SelectItem>
+                      {isLoadingPositions ? (
+                        <SelectItem value="loading" disabled>Loading positions...</SelectItem>
+                      ) : positions.length > 0 ? (
+                        positions.map((position) => (
+                          <SelectItem key={position} value={position}>{position}</SelectItem>
+                        ))
+                      ) : (
+                        <SelectItem value="none" disabled>No positions available</SelectItem>
+                      )}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+
+              {/* Content area (per-media) */}
               <div>
-                {!startDate || !endDate ? (
-                  <div className="text-center py-20 bg-gradient-to-br from-muted/50 to-muted/30 rounded-xl border-2 border-dashed">
-                    <div className="flex flex-col items-center gap-3">
-                      <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center">
-                        <MessageCircle className="w-8 h-8 text-primary" />
+                {selectedMedia === 'website' && (
+                  <section className="space-y-4">
+                    {!startDate || !endDate ? (
+                      <div className="text-center py-16 rounded-xl border-2 border-dashed bg-gradient-to-br from-white to-slate-50">
+                        <div className="flex flex-col items-center gap-3">
+                          <div className="w-14 h-14 rounded-full bg-primary/5 flex items-center justify-center">
+                            <Monitor className="w-7 h-7 text-primary" />
+                          </div>
+                          <p className="text-base font-medium text-slate-900">Select Campaign Dates</p>
+                          <p className="text-sm text-slate-500 max-w-md">Please select start and end dates above to view available advertising slots</p>
+                        </div>
                       </div>
-                      <p className="text-base font-medium text-foreground">Select Campaign Dates</p>
-                      <p className="text-sm text-muted-foreground max-w-md">Please select start and end dates above to view available WhatsApp slots</p>
-                    </div>
-                  </div>
-                ) : isLoading ? (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-                    {[...Array(8)].map((_, i) => (
-                      <Skeleton key={i} className="h-32 w-full rounded-lg" />
-                    ))}
-                  </div>
-                ) : filteredSlots.length === 0 ? (
-                  <div className="text-center py-20 bg-gradient-to-br from-muted/50 to-muted/30 rounded-xl border-2 border-dashed">
-                    <div className="flex flex-col items-center gap-3">
-                      <div className="w-16 h-16 rounded-full bg-muted flex items-center justify-center">
-                        <MessageCircle className="w-8 h-8 text-muted-foreground" />
+                    ) : isLoading ? (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+                        {[...Array(12)].map((_, i) => (
+                          <Skeleton key={i} className="h-28 w-full rounded-lg" />
+                        ))}
                       </div>
-                      <p className="text-base font-medium text-foreground">No WhatsApp Slots Available</p>
-                      <p className="text-sm text-muted-foreground max-w-md">No WhatsApp slots found for the selected position and dates.</p>
+                    ) : filteredSlots.length === 0 ? (
+                      <div className="text-center py-16 rounded-xl border-2 border-dashed bg-white">
+                        <div className="flex flex-col items-center gap-3">
+                          <div className="w-14 h-14 rounded-full bg-slate-100 flex items-center justify-center">
+                            <Monitor className="w-7 h-7 text-slate-400" />
+                          </div>
+                          <p className="text-base font-medium text-slate-900">No Slots Available</p>
+                          <p className="text-sm text-slate-500 max-w-md">No slots found for the selected position and dates. Try adjusting your filters or date range.</p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bg-white rounded-xl border p-6 shadow-sm">
+                        <SlotGrid
+                          slots={filteredSlots}
+                          selectedSlots={selectedSlotIds}
+                          onSlotSelect={toggleSelectSlot}
+                          onSlotInfo={openInfo}
+                          selectable
+                          mediaType="website"
+                        />
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {selectedMedia === 'mobile' && (
+                  <section>
+                    {!startDate || !endDate ? (
+                      <div className="text-center py-16 rounded-xl border-2 border-dashed bg-white">
+                        <div className="flex flex-col items-center gap-3">
+                          <div className="w-14 h-14 rounded-full bg-primary/5 flex items-center justify-center">
+                            <Monitor className="w-7 h-7 text-primary" />
+                          </div>
+                          <p className="text-base font-medium text-slate-900">Select Campaign Dates</p>
+                          <p className="text-sm text-slate-500 max-w-md">Please select start and end dates above to view available mobile app slots</p>
+                        </div>
+                      </div>
+                    ) : isLoading ? (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
+                        {[...Array(8)].map((_, i) => (
+                          <Skeleton key={i} className="h-32 w-full rounded-lg" />
+                        ))}
+                      </div>
+                    ) : filteredSlots.length === 0 ? (
+                      <div className="text-center py-16 rounded-xl border-2 border-dashed bg-white">
+                        <div className="flex flex-col items-center gap-3">
+                          <div className="w-14 h-14 rounded-full bg-slate-100 flex items-center justify-center">
+                            <Monitor className="w-7 h-7 text-slate-400" />
+                          </div>
+                          <p className="text-base font-medium text-slate-900">No Mobile Slots Available</p>
+                          <p className="text-sm text-slate-500 max-w-md">No mobile app slots found for the selected position and dates.</p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bg-white rounded-xl border p-6 shadow-sm">
+                        <SlotGrid
+                          slots={filteredSlots}
+                          selectedSlots={selectedSlotIds}
+                          onSlotSelect={toggleSelectSlot}
+                          onSlotInfo={openInfo}
+                          selectable
+                          mediaType="mobile"
+                        />
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {selectedMedia === 'magazine' && (
+                  <section>
+                    {!startDate || !endDate ? (
+                      <div className="text-center py-16 rounded-xl border-2 border-dashed bg-white">
+                        <div className="flex flex-col items-center gap-3">
+                          <div className="w-14 h-14 rounded-full bg-primary/5 flex items-center justify-center">
+                            <Monitor className="w-7 h-7 text-primary" />
+                          </div>
+                          <p className="text-base font-medium text-slate-900">Select Campaign Dates</p>
+                          <p className="text-sm text-slate-500 max-w-md">Please select start and end dates above to view available magazine slots</p>
+                        </div>
+                      </div>
+                    ) : isLoading ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        {[...Array(4)].map((_, i) => (
+                          <Skeleton key={i} className="h-48 w-full rounded-lg" />
+                        ))}
+                      </div>
+                    ) : filteredSlots.length === 0 ? (
+                      <div className="text-center py-16 rounded-xl border-2 border-dashed bg-white">
+                        <div className="flex flex-col items-center gap-3">
+                          <div className="w-14 h-14 rounded-full bg-slate-100 flex items-center justify-center">
+                            <Monitor className="w-7 h-7 text-slate-400" />
+                          </div>
+                          <p className="text-base font-medium text-slate-900">No Magazine Slots Available</p>
+                          <p className="text-sm text-slate-500 max-w-md">No magazine slots found for the selected position and dates.</p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bg-white rounded-xl border p-6 shadow-sm">
+                        <SlotGrid
+                          slots={filteredSlots}
+                          selectedSlots={selectedSlotIds}
+                          onSlotSelect={toggleSelectSlot}
+                          onSlotInfo={openInfo}
+                          selectable
+                          mediaType="magazine"
+                        />
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {selectedMedia === 'email' && (
+                  <section className="bg-white rounded-xl border p-6 shadow-sm">
+                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-lg bg-primary/5 flex items-center justify-center">
+                            <Mail className="h-5 w-5 text-primary" />
+                          </div>
+                          <h3 className="text-lg font-semibold text-slate-900">Email Campaign</h3>
+                        </div>
+                        <p className="text-sm text-slate-500 max-w-md">Treat Email like a slot. Select it to include this channel for your chosen campaign period.</p>
+                      </div>
+                      <button
+                        className={`px-6 py-3 rounded-lg text-sm font-semibold border-2 transition-all duration-200 shadow-sm ${
+                          includeEmail
+                            ? 'bg-primary text-white border-primary shadow-md hover:brightness-95'
+                            : 'bg-transparent text-primary border-primary hover:bg-primary/5'
+                        }`}
+                        onClick={() => setIncludeEmail(v => !v)}
+                        data-testid="button-toggle-email"
+                      >
+                        {includeEmail ? '✓ Selected' : 'Select Email'}
+                      </button>
                     </div>
-                  </div>
-                ) : (
-                  <div className="bg-card rounded-xl border-2 p-6 shadow-sm">
-                    <SlotGrid
-                      slots={filteredSlots}
-                      selectedSlots={selectedSlotIds}
-                      onSlotSelect={toggleSelectSlot}
-                      onSlotInfo={openInfo}
-                      selectable
-                      mediaType="whatsapp"
-                    />
-                  </div>
+                  </section>
+                )}
+
+                {selectedMedia === 'whatsapp' && (
+                  <section>
+                    {!startDate || !endDate ? (
+                      <div className="text-center py-16 rounded-xl border-2 border-dashed bg-white">
+                        <div className="flex flex-col items-center gap-3">
+                          <div className="w-14 h-14 rounded-full bg-primary/5 flex items-center justify-center">
+                            <MessageCircle className="w-7 h-7 text-primary" />
+                          </div>
+                          <p className="text-base font-medium text-slate-900">Select Campaign Dates</p>
+                          <p className="text-sm text-slate-500 max-w-md">Please select start and end dates above to view available WhatsApp slots</p>
+                        </div>
+                      </div>
+                    ) : isLoading ? (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
+                        {[...Array(8)].map((_, i) => (
+                          <Skeleton key={i} className="h-32 w-full rounded-lg" />
+                        ))}
+                      </div>
+                    ) : filteredSlots.length === 0 ? (
+                      <div className="text-center py-16 rounded-xl border-2 border-dashed bg-white">
+                        <div className="flex flex-col items-center gap-3">
+                          <div className="w-14 h-14 rounded-full bg-slate-100 flex items-center justify-center">
+                            <MessageCircle className="w-7 h-7 text-slate-400" />
+                          </div>
+                          <p className="text-base font-medium text-slate-900">No WhatsApp Slots Available</p>
+                          <p className="text-sm text-slate-500 max-w-md">No WhatsApp slots found for the selected position and dates.</p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bg-white rounded-xl border p-6 shadow-sm">
+                        <SlotGrid
+                          slots={filteredSlots}
+                          selectedSlots={selectedSlotIds}
+                          onSlotSelect={toggleSelectSlot}
+                          onSlotInfo={openInfo}
+                          selectable
+                          mediaType="whatsapp"
+                        />
+                      </div>
+                    )}
+                  </section>
                 )}
               </div>
-            )}
-          </CardContent>
+            </CardContent>
           </Card>
         </div>
-      </div>
+      </main>
 
       {/* Info modal */}
       <Dialog open={infoOpen} onOpenChange={setInfoOpen}>
-        <DialogContent className="sm:max-w-[480px]">
+        <DialogContent className="sm:max-w-[520px]">
           <DialogHeader>
             <DialogTitle>Slot Info</DialogTitle>
           </DialogHeader>
           {selectedSlot && (
             <div className="space-y-3">
-              <div className="grid grid-cols-2 gap-4 p-4 bg-muted rounded-lg">
+              <div className="grid grid-cols-2 gap-4 p-4 bg-slate-50 rounded-lg">
                 <div>
-                  <div className="text-sm text-muted-foreground">Media Type</div>
+                  <div className="text-sm text-slate-400">Media Type</div>
                   <div className="font-medium capitalize">{selectedSlot.mediaType}</div>
                 </div>
                 <div>
-                  <div className="text-sm text-muted-foreground">Page</div>
+                  <div className="text-sm text-slate-400">Page</div>
                   <div className="font-medium">{PAGE_LABELS[selectedSlot.pageType] ?? selectedSlot.pageType.replace(/_/g, ' ')}</div>
                 </div>
                 <div>
-                  <div className="text-sm text-muted-foreground">Position</div>
+                  <div className="text-sm text-slate-400">Position</div>
                   <div className="font-medium">{String(selectedSlot.position)}</div>
                 </div>
                 <div>
-                  <div className="text-sm text-muted-foreground">Dimensions</div>
+                  <div className="text-sm text-slate-400">Dimensions</div>
                   <div className="font-medium">{selectedSlot.dimensions}</div>
                 </div>
               </div>
-              <div className="text-xs text-muted-foreground">Tip: Click a tile to select/deselect it. Use Raise Request below to send selections to Manager.</div>
+              <div className="text-xs text-slate-500">Tip: Click a tile to select/deselect it. Use Proceed to Review to send selections to Manager.</div>
             </div>
           )}
         </DialogContent>
       </Dialog>
 
+      {/* Bottom action bar */}
       {(selectedSlotIds.length > 0 || includeEmail || includeWhatsApp || requestRaised) && (
-        <div className="fixed bottom-0 left-0 right-0 border-t-2 bg-background/95 backdrop-blur-md supports-[backdrop-filter]:bg-background/80 shadow-2xl z-50">
-          <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-6 py-4">
+        <div className="fixed bottom-0 left-0 right-0 border-t bg-white/95 backdrop-blur-md shadow-2xl z-50">
+          <div className="mx-auto max-w-7xl flex items-center justify-between gap-4 px-6 py-4">
             <div className="flex items-center gap-4">
               <div className="flex items-center gap-2 text-sm">
-                <span className="text-muted-foreground">Selected:</span>
-                <span className="font-bold text-foreground text-base">{selectedSlotIds.length}</span>
-                <span className="text-muted-foreground">slots</span>
+                <span className="text-slate-500">Selected:</span>
+                <span className="font-semibold text-slate-900 text-base">{selectedSlotIds.length}</span>
+                <span className="text-slate-500">slots</span>
                 {includeEmail && (
-                  <span className="ml-3 px-2.5 py-1 rounded-md bg-primary/10 text-primary text-xs font-semibold">
-                    Email
-                  </span>
+                  <span className="ml-3 px-2.5 py-1 rounded-md bg-primary/10 text-primary text-xs font-semibold">Email</span>
                 )}
                 {includeWhatsApp && (
-                  <span className="ml-2 px-2.5 py-1 rounded-md bg-primary/10 text-primary text-xs font-semibold">
-                    WhatsApp
-                  </span>
+                  <span className="ml-2 px-2.5 py-1 rounded-md bg-primary/10 text-primary text-xs font-semibold">WhatsApp</span>
                 )}
               </div>
             </div>
-            <Button
-              size="lg"
-              className="px-8 font-semibold shadow-lg hover:shadow-xl transition-all"
-              onClick={() => {
-                if (!startDate || !endDate || (selectedSlotIds.length === 0 && !includeEmail && !includeWhatsApp)) return;
-                const payload = {
-                  slotIds: selectedSlotIds,
-                  startDate: startDate.toISOString().split('T')[0],
-                  endDate: endDate.toISOString().split('T')[0],
-                  includeEmail,
-                  includeWhatsApp,
-                };
-                try {
-                  localStorage.setItem('pendingRequestSelection', JSON.stringify(payload));
-                  setLocation('/request-review');
-                } catch {
-                  toast({ title: 'Error', description: 'Unable to proceed. Please try again.', variant: 'destructive' });
-                }
-              }}
-            >
-              Proceed to Review
-            </Button>
+            <div className="flex items-center gap-3">
+              <Button
+                size="lg"
+                className="px-6 font-semibold shadow-lg hover:shadow-xl transition-all"
+                onClick={() => {
+                  if (!startDate || !endDate || (selectedSlotIds.length === 0 && !includeEmail && !includeWhatsApp)) return;
+                  const payload = {
+                    slotIds: selectedSlotIds,
+                    startDate: startDate.toISOString().split('T')[0],
+                    endDate: endDate.toISOString().split('T')[0],
+                    includeEmail,
+                    includeWhatsApp,
+                  };
+                  try {
+                    localStorage.setItem('pendingRequestSelection', JSON.stringify(payload));
+                    setLocation('/request-review');
+                  } catch {
+                    toast({ title: 'Error', description: 'Unable to proceed. Please try again.', variant: 'destructive' });
+                  }
+                }}
+              >
+                Proceed to Review
+              </Button>
+
+              <button
+                className="text-sm text-slate-500 hover:text-slate-700"
+                onClick={() => {
+                  setSelectedSlotIds([]);
+                  setSelectedBySection({});
+                  setIncludeEmail(false);
+                  setIncludeWhatsApp(false);
+                }}
+              >
+                Clear
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -131,8 +131,20 @@ const renderReleaseOrders = (rows: ReleaseOrderEntry[], onViewDetails: (entry: R
     >
       <CardHeader className="flex flex-row items-center justify-between">
         <div>
-          <CardTitle className="text-lg">Release Order #{entry.releaseOrder.id}</CardTitle>
-          <CardDescription>WO #{entry.releaseOrder.workOrderId} • {formatCurrency(entry.workOrder?.totalAmount)}</CardDescription>
+          <CardTitle className="text-lg">Release Order {entry.releaseOrder.customRoNumber || `#${entry.releaseOrder.id}`}</CardTitle>
+          <CardDescription>
+            <div className="text-sm font-medium text-foreground">
+              Work Order: {entry.workOrder?.customWorkOrderId || entry.releaseOrder.customWorkOrderId || `WO #${entry.workOrder?.id || 'N/A'}`}
+            </div>
+            <div className="text-xs text-muted-foreground mt-1">
+              {formatCurrency(entry.workOrder?.totalAmount)}
+            </div>
+            {entry.client && (
+              <div className="text-xs text-muted-foreground mt-1">
+                Client: {entry.client.name}
+              </div>
+            )}
+          </CardDescription>
         </div>
         <Badge variant="secondary" className="capitalize">{humanize(entry.releaseOrder.status)}</Badge>
       </CardHeader>

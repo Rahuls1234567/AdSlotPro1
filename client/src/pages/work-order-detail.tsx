@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Calendar } from "@/components/ui/calendar";
-import { CalendarIcon, Plus, Trash2, Edit2, Save, X } from "lucide-react";
+import { CalendarIcon, Plus, Trash2, Edit2, Save, X, CheckCircle2 } from "lucide-react";
 import { format } from "date-fns";
 
 type WorkOrder = {
@@ -98,6 +98,8 @@ export default function WorkOrderDetailPage() {
       setPoUploadedUrl(out.poUrl || null);
       setQueuedPoFileName(null);
       setQueuedPoFile(null);
+      // Refetch work order data to get updated poUrl
+      await refetch();
       toast({ title: 'PO uploaded', description: 'Your PO has been uploaded successfully.' });
       setShowPoDialog(false);
     } catch (err: any) {
@@ -105,7 +107,7 @@ export default function WorkOrderDetailPage() {
     }
   };
 
-  const { data, isLoading, refetch } = useQuery<{ workOrder: WorkOrder; items: any[]; releaseOrderId?: number | null; releaseOrderStatus?: string | null }>({
+  const { data, isLoading, refetch, error: workOrderError } = useQuery<{ workOrder: WorkOrder; items: any[]; releaseOrderId?: number | null; releaseOrderStatus?: string | null }>({
     queryKey: [`/api/work-orders/${workOrderId}`],
     enabled: isCustomId ? !!idStr : Number.isFinite(workOrderId as number),
   });
@@ -119,14 +121,30 @@ export default function WorkOrderDetailPage() {
     enabled: isCustomId ? !!idStr : Number.isFinite(workOrderId as number),
   });
 
-  // Fetch installments when payment mode is installment
-  const { data: installmentsData, refetch: refetchInstallments } = useQuery<Array<{ id: number; amount: string; dueDate: string; status: string; bookingId: number }>>({
-    queryKey: [`/api/installments/work-order/${isCustomId ? idStr : workOrderId}`],
-    enabled: (isCustomId ? !!idStr : Number.isFinite(workOrderId as number)) && paymentMode === "installment",
-  });
-
   const items = data?.items || [];
   const wo = data?.workOrder as (WorkOrder | undefined);
+
+  // Fetch installments when payment mode is installment
+  const { data: installmentsDataRaw, isLoading: installmentsLoading, refetch: refetchInstallments } = useQuery<Array<{ id: number; amount: string; dueDate: string; status: string; bookingId: number }>>({
+    queryKey: [`/api/installments/work-order/${isCustomId ? idStr : workOrderId}`],
+    enabled: (isCustomId ? !!idStr : Number.isFinite(workOrderId as number)) && (paymentMode === "installment" || wo?.paymentMode === "installment"),
+  });
+
+  // Sort installments by due date (earliest first) to ensure correct order
+  const installmentsData = useMemo(() => {
+    if (!installmentsDataRaw || installmentsDataRaw.length === 0) return [];
+    return [...installmentsDataRaw].sort((a, b) => {
+      try {
+        const dateA = a.dueDate ? new Date(a.dueDate).getTime() : 0;
+        const dateB = b.dueDate ? new Date(b.dueDate).getTime() : 0;
+        if (isNaN(dateA)) return 1;
+        if (isNaN(dateB)) return -1;
+        return dateA - dateB; // Earliest first
+      } catch {
+        return 0;
+      }
+    });
+  }, [installmentsDataRaw]);
   const releaseOrderId = (data as any)?.releaseOrderId || null;
   const releaseOrderStatus = (data as any)?.releaseOrderStatus || null;
 
@@ -298,8 +316,23 @@ export default function WorkOrderDetailPage() {
       return res.json();
     },
     onSuccess: async () => {
-      await Promise.all([refetch(), refetchInvoices()]);
+      await Promise.all([refetch(), refetchInvoices(), refetchInstallments()]);
       toast({ title: "Payment successful", description: "Payment recorded successfully." });
+    },
+    onError: (err: any) => {
+      toast({ title: "Payment failed", description: err?.message || "Please try again", variant: "destructive" });
+    },
+  });
+
+  const payInstallment = useMutation({
+    mutationFn: async (installmentId: number) => {
+      const res = await fetch(`/api/installments/${installmentId}/pay`, { method: "POST" });
+      if (!res.ok) throw new Error(await res.text());
+      return res.json();
+    },
+    onSuccess: async () => {
+      await Promise.all([refetch(), refetchInvoices(), refetchInstallments()]);
+      toast({ title: "Installment paid", description: "Installment payment recorded successfully." });
     },
     onError: (err: any) => {
       toast({ title: "Payment failed", description: err?.message || "Please try again", variant: "destructive" });
@@ -468,23 +501,77 @@ export default function WorkOrderDetailPage() {
     saveInstallments.mutate(installments.map(inst => ({ amount: inst.amount, dueDate: inst.dueDate })));
   };
 
-  // Determine if buttons should be disabled
-  // Disable when: quoted and no negotiation, or client_accepted/paid/active
-  // Enable when: draft, or quoted with negotiation requested
-  const buttonsDisabled = useMemo(() => {
+  // Determine if reject button should be disabled
+  // Enable reject button when PO is uploaded, even if client has accepted
+  // Disable only for paid/active statuses, or quoted with no PO and no negotiation
+  const rejectButtonDisabled = useMemo(() => {
     if (!wo) return false;
     const status = wo.status;
-    // If client has accepted or later stages, always disable
+    
+    // Check if PO is uploaded (either in current session or from database)
+    // This includes both approved and unapproved POs
+    const hasPo = !!(wo.poUrl || poUploadedUrl);
+    
+    // If PO is uploaded, always enable reject button (even for client_accepted status)
+    // Manager should be able to reject even after client accepts if PO is uploaded
+    if (hasPo) {
+      // Only disable for final statuses where rejection doesn't make sense
+      if (['paid', 'active'].includes(status)) {
+        return true;
+      }
+      // Enable for all other statuses including client_accepted
+      return false;
+    }
+    
+    // If no PO uploaded:
+    // - Disable for client_accepted/paid/active (no PO means can't reject at this stage)
     if (['client_accepted', 'paid', 'active'].includes(status)) {
       return true;
     }
-    // If quoted and no negotiation, disable
-    if (status === 'quoted' && !wo.negotiationRequested) {
+    
+    // For quoted status without PO:
+    // - Enable if negotiation is requested
+    // - Disable if no negotiation AND no PO
+    if (status === 'quoted') {
+      if (wo.negotiationRequested) {
+        return false; // Enable button
+      }
+      return true; // Disable button (no PO and no negotiation)
+    }
+    
+    // Enable for draft or other statuses
+    return false;
+  }, [wo, poUploadedUrl]);
+
+  // Determine if send quote button should be disabled
+  // Disable when client has accepted, paid, or active (quote already sent and accepted)
+  // Also disable for quoted status with no negotiation and no PO
+  const sendQuoteDisabled = useMemo(() => {
+    if (!wo) return false;
+    const status = wo.status;
+    
+    // Disable if client has accepted or later stages (quote already sent and accepted)
+    if (['client_accepted', 'paid', 'active'].includes(status)) {
       return true;
     }
-    // Enable for draft, or quoted with negotiation
+    
+    // Check if PO is uploaded
+    const hasPo = !!(wo.poUrl || poUploadedUrl);
+    
+    // For quoted status:
+    // - Enable if negotiation is requested
+    // - Enable if PO is uploaded (can update quote)
+    // - Disable if no negotiation AND no PO
+    if (status === 'quoted') {
+      if (wo.negotiationRequested || hasPo) {
+        return false; // Enable button
+      }
+      return true; // Disable button (no PO and no negotiation)
+    }
+    
+    // Enable for draft or other statuses
     return false;
-  }, [wo]);
+  }, [wo, poUploadedUrl]);
 
   const subtotalAmount = useMemo(
     () => items.reduce((sum: number, it: any) => sum + Number(it?.subtotal ?? it?.unitPrice ?? 0), 0),
@@ -497,6 +584,28 @@ export default function WorkOrderDetailPage() {
   const gstAmount = subtotalAmount * gstPercentValue / 100;
   const totalDueAmount = subtotalAmount + gstAmount;
 
+  // Calculate installment payment status for display
+  const installmentPaymentStatus = useMemo(() => {
+    if (!installmentsData || installmentsData.length === 0 || wo?.paymentMode !== 'installment') {
+      return null;
+    }
+    const paidCount = installmentsData.filter(inst => inst.status === 'completed').length;
+    const totalCount = installmentsData.length;
+    const paidAmount = installmentsData
+      .filter(inst => inst.status === 'completed')
+      .reduce((sum, inst) => sum + Number(inst.amount || 0), 0);
+    const totalAmount = installmentsData.reduce((sum, inst) => sum + Number(inst.amount || 0), 0);
+    
+    return {
+      paidCount,
+      totalCount,
+      paidAmount,
+      totalAmount,
+      isFullyPaid: paidCount === totalCount && totalCount > 0,
+      isPartiallyPaid: paidCount > 0 && paidCount < totalCount,
+    };
+  }, [installmentsData, wo?.paymentMode]);
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -507,8 +616,18 @@ export default function WorkOrderDetailPage() {
           )}
         </div>
         {wo && (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <Badge variant="secondary">{wo.status.replace(/_/g, " ")}</Badge>
+            {installmentPaymentStatus && installmentPaymentStatus.isPartiallyPaid && (
+              <Badge variant="default" className="bg-blue-100 text-blue-700 dark:bg-blue-900/20 dark:text-blue-400 border-blue-200">
+                {installmentPaymentStatus.paidCount} of {installmentPaymentStatus.totalCount} Installments Paid
+              </Badge>
+            )}
+            {installmentPaymentStatus && installmentPaymentStatus.isFullyPaid && (
+              <Badge variant="default" className="bg-green-100 text-green-700 dark:bg-green-900/20 dark:text-green-400 border-green-200">
+                ✓ All {installmentPaymentStatus.totalCount} Installments Paid
+              </Badge>
+            )}
             {Number(wo.totalAmount) > 0 || wo.status === 'quoted' ? (
               <span className="font-semibold">₹{Number(wo.totalAmount).toLocaleString()}</span>
             ) : (
@@ -529,6 +648,14 @@ export default function WorkOrderDetailPage() {
           <Skeleton className="h-64" />
           <Skeleton className="h-64 md:col-span-2" />
         </div>
+      ) : workOrderError ? (
+        <Card>
+          <CardContent className="py-12">
+            <div className="text-center text-muted-foreground">
+              <p className="text-red-600">Error loading work order: {workOrderError instanceof Error ? workOrderError.message : 'Unknown error'}</p>
+            </div>
+          </CardContent>
+        </Card>
       ) : !wo ? (
         <p className="text-muted-foreground">Work Order not found.</p>
       ) : (
@@ -777,7 +904,7 @@ export default function WorkOrderDetailPage() {
                   <Button 
                     size="sm" 
                     onClick={() => quote.mutate()} 
-                    disabled={quote.isPending || buttonsDisabled}
+                    disabled={quote.isPending || sendQuoteDisabled}
                   >
                     {wo.status === 'quoted' ? 'Update Quote' : 'Send Quote'}
                   </Button>
@@ -787,7 +914,7 @@ export default function WorkOrderDetailPage() {
                     size="sm" 
                     variant="destructive" 
                     onClick={() => setRejectOpen(true)}
-                    disabled={buttonsDisabled}
+                    disabled={rejectButtonDisabled}
                   >
                     Reject Work Order
                   </Button>
@@ -842,6 +969,142 @@ export default function WorkOrderDetailPage() {
                     <div className="text-sm text-muted-foreground">Pending quote</div>
                   )}
                 </div>
+
+                {wo.paymentMode === 'installment' && (
+                  <div className="space-y-3 pt-2 border-t">
+                    <div className="flex items-center justify-between">
+                      <div className="text-sm font-semibold">Installment Schedule</div>
+                      {installmentsData && installmentsData.length > 0 && (
+                        <Badge variant="outline" className="text-xs">
+                          {installmentsData.length} {installmentsData.length === 1 ? 'Installment' : 'Installments'}
+                        </Badge>
+                      )}
+                    </div>
+                    {installmentsLoading ? (
+                      <div className="text-sm text-muted-foreground p-3 bg-muted/30 rounded-md">Loading installment schedule...</div>
+                    ) : installmentsData && installmentsData.length > 0 ? (
+                      <div className="space-y-2">
+                        {installmentsData.map((inst, idx) => {
+                          if (!inst.dueDate) return null;
+                          let dueDate: Date;
+                          try {
+                            dueDate = new Date(inst.dueDate);
+                            if (isNaN(dueDate.getTime())) return null;
+                          } catch {
+                            return null;
+                          }
+                          
+                          // Check if overdue: date is today or in the past (and not completed)
+                          const today = new Date();
+                          today.setHours(0, 0, 0, 0); // Reset time to start of day
+                          const dueDateOnly = new Date(dueDate);
+                          dueDateOnly.setHours(0, 0, 0, 0); // Reset time to start of day
+                          
+                          const isOverdue = dueDateOnly <= today && inst.status !== 'completed';
+                          const isUpcoming = dueDateOnly > today && inst.status !== 'completed';
+                          
+                          const formattedDate = dueDate.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+                          return (
+                            <div key={inst.id || idx} className={`flex items-center justify-between text-sm p-3 rounded-md border ${isOverdue ? 'bg-red-50 dark:bg-red-900/10 border-red-200' : inst.status === 'completed' ? 'bg-green-50 dark:bg-green-900/10 border-green-200' : isUpcoming ? 'bg-blue-50 dark:bg-blue-900/10 border-blue-200' : 'bg-muted/50'}`}>
+                              <div className="flex flex-col gap-1 flex-1">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-semibold text-base">Installment {idx + 1} of {installmentsData.length}</span>
+                                  {isOverdue && (
+                                    <Badge variant="destructive" className="text-xs">Overdue</Badge>
+                                  )}
+                                  {isUpcoming && (
+                                    <Badge variant="default" className="bg-blue-100 text-blue-700 dark:bg-blue-900/20 dark:text-blue-400 text-xs">
+                                      Upcoming
+                                    </Badge>
+                                  )}
+                                  {inst.status === 'completed' && (
+                                    <Badge variant="default" className="bg-green-100 text-green-700 dark:bg-green-900/20 dark:text-green-400 text-xs">
+                                      Paid
+                                    </Badge>
+                                  )}
+                                  {!isOverdue && !isUpcoming && inst.status !== 'completed' && (
+                                    <Badge variant="secondary" className="text-xs">Pending</Badge>
+                                  )}
+                                </div>
+                                <div className="text-muted-foreground text-xs">
+                                  <span className="font-medium">Pay ₹{Number(inst.amount || 0).toLocaleString()}</span>
+                                  <span className="mx-1">•</span>
+                                  <span>Due: {formattedDate}</span>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-bold text-lg">₹{Number(inst.amount || 0).toLocaleString()}</span>
+                                {inst.status !== 'completed' && inst.id && Number.isFinite(inst.id) && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => {
+                                      if (inst.id && Number.isFinite(inst.id)) {
+                                        payInstallment.mutate(Number(inst.id));
+                                      } else {
+                                        toast({ 
+                                          title: "Payment error", 
+                                          description: "Invalid installment ID. Please refresh the page.", 
+                                          variant: "destructive" 
+                                        });
+                                      }
+                                    }}
+                                    disabled={payInstallment.isPending}
+                                    className="text-xs h-7"
+                                  >
+                                    {payInstallment.isPending ? 'Processing...' : 'Pay'}
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                        <div className="space-y-2 pt-2 border-t">
+                          <div className="flex items-center justify-between text-sm font-semibold bg-muted/30 p-2 rounded-md">
+                            <span>Total Amount</span>
+                            <span className="text-green-600 text-base">
+                              ₹{installmentsData.reduce((sum, inst) => sum + Number(inst.amount || 0), 0).toLocaleString()}
+                            </span>
+                          </div>
+                          {installmentPaymentStatus && (
+                            <>
+                              {installmentPaymentStatus.isPartiallyPaid && (
+                                <div className="flex items-center justify-between text-sm bg-blue-50 dark:bg-blue-900/10 p-3 rounded-md border border-blue-200">
+                                  <div className="flex items-center gap-2">
+                                    <div className="w-2 h-2 rounded-full bg-blue-500 animate-pulse"></div>
+                                    <span className="text-blue-700 dark:text-blue-400 font-semibold">
+                                      Partial Payment: {installmentPaymentStatus.paidCount} of {installmentPaymentStatus.totalCount} installments paid
+                                    </span>
+                                  </div>
+                                  <span className="text-blue-600 dark:text-blue-400 font-bold">
+                                    ₹{installmentPaymentStatus.paidAmount.toLocaleString()} / ₹{installmentPaymentStatus.totalAmount.toLocaleString()}
+                                  </span>
+                                </div>
+                              )}
+                              {installmentPaymentStatus.isFullyPaid && (
+                                <div className="flex items-center justify-between text-sm bg-green-50 dark:bg-green-900/10 p-3 rounded-md border border-green-200">
+                                  <div className="flex items-center gap-2">
+                                    <CheckCircle2 className="w-4 h-4 text-green-600 dark:text-green-400" />
+                                    <span className="text-green-700 dark:text-green-400 font-semibold">
+                                      ✓ All {installmentPaymentStatus.totalCount} installments paid
+                                    </span>
+                                  </div>
+                                  <span className="text-green-600 dark:text-green-400 font-bold">
+                                    ₹{installmentPaymentStatus.paidAmount.toLocaleString()}
+                                  </span>
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-sm text-muted-foreground p-3 bg-muted/30 rounded-md">
+                        Installment schedule will be set by the manager.
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {invoicesLoading ? (
                   <div className="rounded-md border p-3 text-sm text-muted-foreground">
@@ -900,7 +1163,9 @@ export default function WorkOrderDetailPage() {
                             ? 'Paid'
                             : payInvoice.isPending
                               ? 'Processing…'
-                              : 'Pay Now'}
+                              : wo?.paymentMode === 'installment' 
+                                ? 'Pay Full Amount'
+                                : 'Pay Now'}
                         </Button>
                       </div>
                     </div>
@@ -1145,6 +1410,19 @@ export default function WorkOrderDetailPage() {
                 )}
               </div>
             )}
+            
+            {/* Supported formats and file size info */}
+            <div className="rounded-md border bg-muted/30 p-3 space-y-2">
+              <div className="text-xs font-medium text-foreground">Supported formats:</div>
+              <div className="text-xs text-muted-foreground">
+                JPG, PNG
+              </div>
+              <div className="text-xs font-medium text-foreground mt-2">Maximum file size:</div>
+              <div className="text-xs text-muted-foreground">
+                500 KB
+              </div>
+            </div>
+
             {items.filter((it: any) => !it.addonType).map((it: any) => {
               const bannerPreview = pendingBannerPreviews[it.id];
               const hasBanner = it.bannerUrl || bannerPreview;
@@ -1174,11 +1452,22 @@ export default function WorkOrderDetailPage() {
                       </span>
                       <input
                         type="file"
-                        accept="image/*"
+                        accept="image/jpeg,image/png,.jpg,.jpeg,.png"
                         className="hidden"
                         onChange={(e) => {
                           const f = e.target.files?.[0];
                           if (!f) return;
+                          
+                          // Validate file type (JPG, PNG only)
+                          const validTypes = ["image/jpeg", "image/png"];
+                          if (!validTypes.includes(f.type)) {
+                            toast({ 
+                              title: 'Invalid File Type', 
+                              description: 'Please upload a JPG or PNG image only.', 
+                              variant: 'destructive' 
+                            });
+                            return;
+                          }
                           
                           // Validate file size (below 500KB)
                           const maxSize = 500 * 1024; // 500KB

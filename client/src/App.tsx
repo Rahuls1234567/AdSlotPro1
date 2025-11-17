@@ -1,4 +1,4 @@
-import { Switch, Route, Redirect } from "wouter";
+import { Switch, Route, Redirect, useLocation } from "wouter";
 import { queryClient } from "./lib/queryClient";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
@@ -257,10 +257,107 @@ function Router() {
 
 function AppContent() {
   const { isAuthenticated, user, logout } = useAuth();
+  const [location] = useLocation();
   const sidebarStyle = {
     "--sidebar-width": "16rem",
     "--sidebar-width-icon": "4rem",
   };
+  
+  // Get menu items for current user role
+  const roleMenuItems = {
+    client: [
+      { title: "Dashboard", url: "/" },
+      { title: "My Bookings", url: "/bookings" },
+      { title: "Payments", url: "/payments" },
+      { title: "Analytics", url: "/analytics" },
+    ],
+    manager: [
+      { title: "Dashboard", url: "/" },
+      { title: "Clients", url: "/clients" },
+      { title: "Work Orders", url: "/work-orders" },
+      { title: "Release Orders", url: "/release-orders" },
+      { title: "Accepted R.O.", url: "/accepted-release-orders" },
+      { title: "Slots", url: "/slots" },
+      { title: "Revenue", url: "/revenue" },
+      { title: "Logs", url: "/logs" },
+    ],
+    vp: [
+      { title: "Dashboard", url: "/" },
+      { title: "Approvals", url: "/approvals" },
+      { title: "Pending", url: "/pending" },
+      { title: "Accepted R.O.", url: "/accepted-release-orders" },
+      { title: "Reports", url: "/reports" },
+      { title: "Logs", url: "/logs" },
+    ],
+    pv_sir: [
+      { title: "Dashboard", url: "/" },
+      { title: "Final Approvals", url: "/approvals" },
+      { title: "Pending", url: "/pv-pending" },
+      { title: "Accepted R.O.", url: "/accepted-release-orders" },
+      { title: "Analytics", url: "/analytics" },
+    ],
+    accounts: [
+      { title: "Dashboard", url: "/" },
+      { title: "Payments", url: "/payments" },
+      { title: "Invoices", url: "/invoices" },
+      { title: "Reports", url: "/accounts-reports" },
+      { title: "Accepted R.O.", url: "/accepted-release-orders" },
+    ],
+    it: [
+      { title: "Dashboard", url: "/" },
+      { title: "Deployments", url: "/deployments" },
+      { title: "Slot Master", url: "/slot-master" },
+      { title: "Accepted R.O.", url: "/accepted-release-orders" },
+    ],
+    material: [
+      { title: "Dashboard", url: "/" },
+      { title: "Pending", url: "/material-pending" },
+      { title: "Deployed", url: "/material-deployed" },
+      { title: "Accepted R.O.", url: "/accepted-release-orders" },
+    ],
+    admin: [
+      { title: "Admin Dashboard", url: "/" },
+      { title: "User Management", url: "/users" },
+      { title: "All Bookings", url: "/bookings" },
+      { title: "System Settings", url: "/settings" },
+      { title: "Analytics", url: "/analytics" },
+      { title: "Accepted R.O.", url: "/accepted-release-orders" },
+    ],
+  };
+  
+  // Find current page title based on location
+  const getCurrentPageTitle = () => {
+    if (!user) return "";
+    const menuItems = roleMenuItems[user.role as keyof typeof roleMenuItems] || roleMenuItems.client;
+    
+    // Check exact match first
+    const exactMatch = menuItems.find(item => item.url === location);
+    if (exactMatch) return exactMatch.title;
+    
+    // Check if location starts with any menu item URL (for detail pages)
+    const pathMatch = menuItems.find(item => location.startsWith(item.url) && item.url !== "/");
+    if (pathMatch) return pathMatch.title;
+    
+    // Default to Dashboard if on root
+    if (location === "/") {
+      return menuItems.find(item => item.url === "/")?.title || "Dashboard";
+    }
+    
+    // For detail pages or other routes, try to extract from path
+    const pathParts = location.split("/").filter(Boolean);
+    if (pathParts.length > 0) {
+      // Capitalize and format the path
+      const pageName = pathParts[pathParts.length - 1]
+        .split("-")
+        .map(word => word.charAt(0).toUpperCase() + word.slice(1))
+        .join(" ");
+      return pageName;
+    }
+    
+    return "";
+  };
+  
+  const currentPageTitle = getCurrentPageTitle();
   
   if (!isAuthenticated) {
     return <Router />;
@@ -274,18 +371,13 @@ function AppContent() {
           <header className="flex items-center justify-between gap-4 px-6 py-4 border-b bg-background/95 backdrop-blur-sm shadow-sm">
             <div className="flex items-center gap-4">
               <SidebarTrigger data-testid="button-sidebar-toggle" className="hover:bg-muted/80 transition-colors" />
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center border-2 border-primary/20">
-                  <span className="text-primary font-bold text-sm">
-                    {user?.name?.charAt(0).toUpperCase() || "U"}
-                  </span>
-                </div>
-                <div>
-                  <h2 className="font-bold text-base" data-testid="text-user-name">{user?.name}</h2>
-                  <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide" data-testid="text-user-role">
-                    {user?.role.replace("_", " ")}
-                  </p>
-                </div>
+              <div>
+                <h2 className="font-bold text-base" data-testid="text-page-title">
+                  {currentPageTitle || user?.name}
+                </h2>
+                <p className="text-xs text-muted-foreground font-medium uppercase tracking-wide" data-testid="text-user-role">
+                  {user?.role.replace("_", " ")}
+                </p>
               </div>
             </div>
             <div className="flex items-center gap-2">
@@ -299,6 +391,7 @@ function AppContent() {
                         {user?.name?.charAt(0).toUpperCase() || "U"}
                       </span>
                     </div>
+                    <span className="font-medium text-sm">{user?.name}</span>
                     <ChevronDown className="h-4 w-4 text-muted-foreground" />
                   </Button>
                 </DropdownMenuTrigger>
@@ -320,7 +413,7 @@ function AppContent() {
               </DropdownMenu>
             </div>
           </header>
-          <main className="flex-1 overflow-auto p-6">
+          <main className="flex-1 overflow-auto p-6 bg-gradient-to-b from-primary/5 to-background">
             <Router />
           </main>
         </div>

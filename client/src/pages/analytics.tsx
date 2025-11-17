@@ -70,6 +70,12 @@ export default function Analytics() {
     ctr: d.impressions > 0 ? ((d.clicks / d.impressions) * 100).toFixed(2) : 0,
   })) || [];
 
+  // Get selected campaign ID for display
+  const selectedBookingData = selectedBooking ? bookings.find(b => b.id === selectedBooking) : null;
+  const campaignId = selectedBookingData 
+    ? ((selectedBookingData as any).customWorkOrderId || (selectedBookingData as any).customSlotId || `Booking #${selectedBookingData.id}`)
+    : null;
+
   const exportToCSV = () => {
     if (!analytics) return;
 
@@ -186,11 +192,14 @@ export default function Analytics() {
                       <SelectValue placeholder="Select a campaign" />
                     </SelectTrigger>
                     <SelectContent>
-                      {bookings.map((booking) => (
-                        <SelectItem key={booking.id} value={booking.id.toString()}>
-                          Booking #{booking.id} - {booking.startDate} to {booking.endDate} ({booking.status})
-                        </SelectItem>
-                      ))}
+                      {bookings.map((booking) => {
+                        const displayId = (booking as any).customWorkOrderId || (booking as any).customSlotId || `Booking #${booking.id}`;
+                        return (
+                          <SelectItem key={booking.id} value={booking.id.toString()}>
+                            {displayId} - {booking.startDate} to {booking.endDate} ({booking.status})
+                          </SelectItem>
+                        );
+                      })}
                     </SelectContent>
                   </Select>
                 )}
@@ -219,6 +228,11 @@ export default function Analytics() {
                   <p className="text-xs text-muted-foreground mt-2">
                     Times your ad was displayed
                   </p>
+                  {campaignId && (
+                    <p className="text-xs font-medium text-foreground mt-1">
+                      Campaign: {campaignId}
+                    </p>
+                  )}
                 </CardContent>
               </Card>
 
@@ -234,6 +248,11 @@ export default function Analytics() {
                   <p className="text-xs text-muted-foreground mt-2">
                     Times users clicked your ad
                   </p>
+                  {campaignId && (
+                    <p className="text-xs font-medium text-foreground mt-1">
+                      Campaign: {campaignId}
+                    </p>
+                  )}
                 </CardContent>
               </Card>
 
@@ -249,6 +268,11 @@ export default function Analytics() {
                   <p className="text-xs text-muted-foreground mt-2">
                     Percentage of clicks vs impressions
                   </p>
+                  {campaignId && (
+                    <p className="text-xs font-medium text-foreground mt-1">
+                      Campaign: {campaignId}
+                    </p>
+                  )}
                 </CardContent>
               </Card>
             </div>

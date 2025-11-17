@@ -38,8 +38,9 @@ export default function VPDashboard() {
     queryKey: ["/api/release-orders", { status: "pending_vp_review" }],
   });
 
-  // Fetch orders approved by VP (sent to PV Sir)
-  const { data: vpAccepted = [] } = useQuery<ReleaseOrderEntry[]>({
+  // Fetch all orders approved by PV Sir (pending_pv_review, ready_for_it, ready_for_material, accepted)
+  // Show all approved orders, not just those approved by current VP
+  const { data: pendingPVReview = [] } = useQuery<ReleaseOrderEntry[]>({
     queryKey: ["/api/release-orders", { status: "pending_pv_review" }],
   });
 
@@ -54,10 +55,10 @@ export default function VPDashboard() {
     queryKey: ["/api/release-orders", { status: "accepted" }],
   });
   
-  // Combine all fully approved orders (approved by PV Sir)
-  const allFullyApproved = useMemo(() => {
-    return [...readyForIt, ...readyForMaterial, ...fullyAccepted];
-  }, [readyForIt, readyForMaterial, fullyAccepted]);
+  // Combine all approved orders (pending PV review + fully approved by PV Sir)
+  const allApproved = useMemo(() => {
+    return [...pendingPVReview, ...readyForIt, ...readyForMaterial, ...fullyAccepted];
+  }, [pendingPVReview, readyForIt, readyForMaterial, fullyAccepted]);
 
   // Fetch orders rejected by the current VP user from backend
   const { data: rejectedByVP = [], isLoading: loadingRejected } = useQuery<ReleaseOrderEntry[]>({
@@ -107,6 +108,7 @@ export default function VPDashboard() {
       queryClient.invalidateQueries({ queryKey: ["/api/release-orders", { status: "pending_vp_review" }] });
       queryClient.invalidateQueries({ queryKey: ["/api/release-orders", { status: "pending_pv_review" }] });
       queryClient.invalidateQueries({ queryKey: ["/api/release-orders", { rejectedById: user?.id?.toString() }] });
+      queryClient.invalidateQueries({ queryKey: ["/api/release-orders"] });
       toast({ title: "Release Order rejected", description: "Managers have been notified to revise the request." });
       setRejectEntry(null);
       setRejectReason("");
@@ -227,11 +229,16 @@ export default function VPDashboard() {
             <CardTitle className="text-lg">Release Order {entry.releaseOrder.customRoNumber || `#${entry.releaseOrder.id}`}</CardTitle>
             <CardDescription>
               <div className="text-sm font-medium text-foreground">
-                Work Order: {entry.releaseOrder.workOrder?.customWorkOrderId || `WO #${entry.releaseOrder.workOrderId}`}
+                Work Order: {entry.workOrder?.customWorkOrderId || entry.releaseOrder.customWorkOrderId || `WO #${entry.workOrder?.id || 'N/A'}`}
               </div>
               <div className="text-xs text-muted-foreground mt-1">
                 {formatCurrency(entry.workOrder?.totalAmount)}
               </div>
+              {entry.client && (
+                <div className="text-xs text-muted-foreground mt-1">
+                  Client: {entry.client.name}
+                </div>
+              )}
             </CardDescription>
           </div>
           <Badge variant="secondary" className="capitalize">{humanize(entry.releaseOrder.status)}</Badge>
@@ -271,7 +278,7 @@ export default function VPDashboard() {
   };
 
   const pendingCount = pending.length;
-  const vpAcceptedCount = vpAccepted.length + allFullyApproved.length;
+  const approvedCount = allApproved.length;
   const rejectedCount = rejectedByVP.length;
 
   return (
@@ -294,12 +301,12 @@ export default function VPDashboard() {
         </Card>
         <Card>
           <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Approved (Sent to PV Sir)</CardTitle>
+            <CardTitle className="text-sm font-medium"> Approved</CardTitle>
             <BookmarkCheck className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold">{vpAcceptedCount}</div>
-            <p className="text-xs text-muted-foreground">Release orders you already approved</p>
+            <div className="text-2xl font-bold">{approvedCount}</div>
+            <p className="text-xs text-muted-foreground">All approved release orders</p>
           </CardContent>
         </Card>
         <Card>
@@ -320,7 +327,7 @@ export default function VPDashboard() {
             Pending ({pendingCount})
           </TabsTrigger>
           <TabsTrigger value="accepted" data-testid="tab-accepted">
-            Approved ({vpAcceptedCount})
+            Approved ({approvedCount})
           </TabsTrigger>
           <TabsTrigger value="reject" data-testid="tab-reject">
             Reject ({rejectedCount})
@@ -340,16 +347,7 @@ export default function VPDashboard() {
         </TabsContent>
 
         <TabsContent value="accepted" className="space-y-4">
-          {renderReleaseOrders(
-            [...vpAccepted, ...allFullyApproved].map((entry) => ({
-              ...entry,
-              releaseOrder: { 
-                ...entry.releaseOrder, 
-                status: entry.releaseOrder.status === "pending_pv_review" ? "pending_pv_review" : entry.releaseOrder.status 
-              },
-            })),
-            false
-          )}
+          {renderReleaseOrders(allApproved, false)}
         </TabsContent>
 
         <TabsContent value="reject" className="space-y-4">
@@ -391,7 +389,7 @@ export default function VPDashboard() {
                         </div>
                         {item.bannerUrl ? (
                           <Button
-                            variant="link"
+                            variant="ghost"
                             className="h-auto p-0"
                             onClick={() => window.open(item.bannerUrl, "_blank", "noopener")}
                           >
